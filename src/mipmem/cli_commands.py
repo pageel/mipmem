@@ -371,6 +371,55 @@ def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
     raise MipmemError(CLI_INVALID_ARGUMENT, f"Unsupported config action: {action!r}.")
 
 
+# @para-doc [#csa-cli-health-security]
+def _handle_health_security(
+    paths: Any,
+    *,
+    json_mode: bool,
+    boot_started: float,
+) -> int:
+    """Run read-only 6-layer security audit for `mipmem health --security [--json]`."""
+    from mipmem import __version__
+    from mipmem.core.diagnostics import SECURITY_AUDIT_FAILED
+    from mipmem.core.security_audit import run_security_audit
+
+    report = run_security_audit(paths=paths)
+    cold_start_ms = round((time.perf_counter() - boot_started) * 1000.0, 3)
+    report_dict = report.to_dict()
+
+    if json_mode:
+        payload: dict[str, Any] = {
+            "success": report.security_ok,
+            "version": __version__,
+            **report_dict,
+            "cold_start_ms": cold_start_ms,
+        }
+        if not report.security_ok:
+            payload["error"] = {
+                "code": SECURITY_AUDIT_FAILED,
+                "message": (
+                    f"Security audit failed with {report.summary['critical']} critical finding(s)."
+                ),
+            }
+        _emit_json(payload)
+    else:
+        status_label = "PASS" if report.security_ok else SECURITY_AUDIT_FAILED
+        sys.stdout.write(
+            f"mipmem security audit [{status_label}] "
+            f"(critical={report.summary['critical']}, "
+            f"warn={report.summary['warn']}, "
+            f"info={report.summary['info']}, "
+            f"scanned={report.scanned_files}, "
+            f"skipped={report.skipped_files}, "
+            f"{report.duration_ms:.2f}ms)\n"
+        )
+        for finding in report.findings:
+            sys.stdout.write(
+                f"  [{finding.severity}] {finding.id} ({finding.code}): {finding.message}\n"
+            )
+    return 0 if report.security_ok else 1
+
+
 def _handle_health_full(
     args: argparse.Namespace,
     json_mode: bool,
@@ -379,7 +428,12 @@ def _handle_health_full(
     """Handle health checks requiring config.toml lookup or --require-vault validation."""
     from mipmem import __version__
 
-    paths = _resolve_active_paths(getattr(args, "vault", None))
+    paths = _resolve_active_paths(
+        getattr(args, "vault", None),
+        config_override=getattr(args, "config", None),
+    )
+    if bool(getattr(args, "security", False)):
+        return _handle_health_security(paths, json_mode=json_mode, boot_started=boot_started)
     manifest_path = Path(paths.vault_dir) / "vault_manifest.json"
     vault_initialized = manifest_path.is_file() and not manifest_path.is_symlink()
 
@@ -1205,6 +1259,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_health = subparsers.add_parser("health", parents=[json_parent], help="Check runtime health.")
     p_health.add_argument("--vault", default=None, help="Override vault directory path.")
+    p_health.add_argument("--config", default=None, help="Override config.toml file path.")
     p_health.add_argument(
         "--require-vault",
         action="store_true",
@@ -1214,6 +1269,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--deep",
         action="store_true",
         help="Probe SQLite FTS5 capability, tokenizer, index counts, and query latency.",
+    )
+    p_health.add_argument(
+        "--security",
+        action="store_true",
+        help="Run read-only 6-layer local configuration, SSH key, and vault security audit.",
     )
 
     p_mig = subparsers.add_parser(
