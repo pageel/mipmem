@@ -224,6 +224,20 @@ def run_mcp_server(
     transport = StdioJsonRpcTransport(stdin_buffer=stdin_buffer, stdout_buffer=stdout_buffer)
     active_logger = logger if logger is not None else RotatingJsonLogger()
 
+    try:
+        from mipmem.config import load_config, resolve_paths
+        from mipmem.core.redactor import configure_custom_redactor_from_config
+
+        cfg_target = (
+            Path(config_file).expanduser()
+            if config_file is not None
+            else resolve_paths(configured_vault_dir=vault_root).config_file
+        )
+        if cfg_target.is_file():
+            configure_custom_redactor_from_config(load_config(cfg_target, logger=active_logger))
+    except Exception:
+        pass
+
     if tool_definitions is not None and tool_executor is not None:
         defs = list(tool_definitions)
         executor = tool_executor

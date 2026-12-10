@@ -19,6 +19,7 @@ from mipmem.core.diagnostics import (
     RotatingJsonLogger,
     register_default_scrubber,
 )
+from mipmem.core import redactor
 from mipmem.core import vault as vault_mod
 from mipmem.core.vault import (
     VAULT_MANIFEST_SCHEMA,
@@ -520,6 +521,40 @@ class TestMutationJournal(unittest.TestCase):
                     for e in entries
                 )
             )
+
+    def test_append_mutation_leaf_only_redaction_preserves_schema_keys(self) -> None:
+        self.addCleanup(redactor.reset_custom_redactor)
+        self.addCleanup(register_default_scrubber, None)
+        redactor.configure_custom_redactor(extra_literals=("event_id", "status", "payload"))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            vault_root = base / "vault"
+            cache_dir = base / "cache"
+            init_vault(vault_root, host_id="host-alpha")
+
+            with mock.patch.dict(os.environ, {"MIPMEM_CACHE_DIR": str(cache_dir)}, clear=False):
+                evt = append_mutation_event(
+                    vault_root,
+                    "host-alpha",
+                    "brainstorm",
+                    "bs-leaf-01",
+                    {"status": "custom payload status value", "note": "event_id should redact"},
+                )
+
+            self.assertIn("event_id", evt)
+            self.assertIn("payload", evt)
+            self.assertIn("status", evt["payload"])
+            self.assertEqual(
+                evt["payload"]["status"],
+                "custom [REDACTED:CUSTOM_LITERAL] [REDACTED:CUSTOM_LITERAL] value",
+            )
+            self.assertEqual(evt["payload"]["note"], "[REDACTED:CUSTOM_LITERAL] should redact")
+
+            journal_file = vault_root / "hosts" / "host-alpha" / "events" / "mutations.jsonl"
+            parsed = json.loads(journal_file.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertIn("event_id", parsed)
+            self.assertIn("payload", parsed)
 
 
 if __name__ == "__main__":

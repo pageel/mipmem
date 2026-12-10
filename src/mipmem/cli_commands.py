@@ -52,6 +52,16 @@ def _resolve_active_paths(
                 if isinstance(raw_vault, str) and raw_vault.strip():
                     configured_vault = raw_vault.strip()
         resolved = resolve_paths(configured_vault_dir=configured_vault)
+        if not os.environ.get("MIPMEM_VAULT_DIR", "").strip() and cfg_path.is_file():
+            pass
+
+    if cfg_path.is_file():
+        from mipmem.core.redactor import configure_custom_redactor_from_config
+
+        try:
+            configure_custom_redactor_from_config(load_config(cfg_path))
+        except Exception:
+            pass
 
     return replace(resolved, config_file=cfg_path)
 
@@ -117,8 +127,8 @@ def _coerce_config_value(
     if isinstance(sample, list):
         trimmed = raw_value.strip()
         if not trimmed or trimmed == "[]":
-            return []
-        if trimmed.startswith("["):
+            parsed_list: list[str] = []
+        elif trimmed.startswith("["):
             try:
                 decoded = json.loads(trimmed)
             except json.JSONDecodeError as exc:
@@ -131,8 +141,19 @@ def _coerce_config_value(
                     CLI_INVALID_ARGUMENT,
                     f"Expected list of strings for {full_key}.",
                 )
-            return list(decoded)
-        return [item.strip() for item in trimmed.split(",") if item.strip()]
+            parsed_list = list(decoded)
+        else:
+            parsed_list = [item.strip() for item in trimmed.split(",") if item.strip()]
+
+        if full_key == "redactor.extra_prefixes":
+            from mipmem.core.redactor import validate_custom_redactor_prefixes
+
+            return list(validate_custom_redactor_prefixes(parsed_list))
+        if full_key == "redactor.extra_literals":
+            from mipmem.core.redactor import validate_custom_redactor_literals
+
+            return list(validate_custom_redactor_literals(parsed_list))
+        return parsed_list
 
     if full_key == "core.host_id":
         from mipmem.core.vault import validate_host_id
@@ -245,18 +266,30 @@ def _handle_init(args: argparse.Namespace, json_mode: bool) -> int:
 
 def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
     """Show, read, or safely update typed settings in config.toml."""
-    from mipmem.config import default_config, load_config, resolve_paths, save_config
+    from mipmem.config import (
+        default_config,
+        load_config,
+        mask_sensitive_config,
+        resolve_paths,
+        save_config,
+    )
     from mipmem.core.diagnostics import CLI_INVALID_ARGUMENT, MipmemError
+    from mipmem.core.redactor import configure_custom_redactor_from_config
 
     paths = resolve_paths()
     action = getattr(args, "config_action", None) or "show"
     cfg = load_config(paths.config_file)
+    configure_custom_redactor_from_config(cfg)
 
     if action == "show":
+        reveal = bool(getattr(args, "reveal", False))
+        shown_cfg = dict(cfg) if reveal else mask_sensitive_config(cfg)
         if json_mode:
-            _emit_json({"success": True, "config_file": str(paths.config_file), "config": cfg})
+            _emit_json(
+                {"success": True, "config_file": str(paths.config_file), "config": shown_cfg}
+            )
         else:
-            sys.stdout.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            sys.stdout.write(json.dumps(shown_cfg, indent=2, ensure_ascii=False) + "\n")
         return 0
 
     raw_key = str(getattr(args, "key", "")).strip()
@@ -313,6 +346,7 @@ def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
             raise MipmemError(CLI_INVALID_ARGUMENT, f"Invalid config section: {section!r}.")
         target_section[key] = coerced
         saved_path = save_config(cfg, paths.config_file)
+        configure_custom_redactor_from_config(cfg)
         if raw_key in (
             "sync.ssh_key_path",
             "sync.ssh_strict_host_key_checking",
@@ -1250,7 +1284,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_cfg = subparsers.add_parser("config", parents=[json_parent], help="Manage config.toml.")
     cfg_subs = p_cfg.add_subparsers(dest="config_action", parser_class=_CliArgumentParser)
-    cfg_subs.add_parser("show", parents=[json_parent], help="Show active configuration.")
+    p_cfg_show = cfg_subs.add_parser("show", parents=[json_parent], help="Show active configuration.")
+    p_cfg_show.add_argument(
+        "--reveal",
+        action="store_true",
+        help="Reveal masked extra_literals and remote URL credentials (terminal only).",
+    )
     p_cfg_get = cfg_subs.add_parser("get", parents=[json_parent], help="Get one setting.")
     p_cfg_get.add_argument("key", help="Dotted key (<section>.<key>).")
     p_cfg_set = cfg_subs.add_parser("set", parents=[json_parent], help="Set one setting.")

@@ -248,6 +248,18 @@ class RotatingJsonLogger:
         first_backup = target.with_name(f"{target.name}.1")
         os.replace(target, first_backup)
 
+    def _scrub_json_leaves(self, obj: Any, scrubber: Callable[[str], str]) -> Any:
+        """Apply scrubber recursively to leaf string values before JSON serialization (MP8)."""
+        if isinstance(obj, str):
+            return scrubber(obj)
+        if isinstance(obj, Mapping):
+            return {k: self._scrub_json_leaves(v, scrubber) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self._scrub_json_leaves(item, scrubber) for item in obj]
+        if isinstance(obj, tuple):
+            return [self._scrub_json_leaves(item, scrubber) for item in obj]
+        return obj
+
     def log_event(
         self,
         level: str,
@@ -270,18 +282,21 @@ class RotatingJsonLogger:
         if details is not None:
             record["details"] = dict(details)
 
-        serialized = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         scrubber = self._scrubber if self._scrubber is not None else _default_scrubber
-        if scrubber is None and not _custom_scrubber_set:
-            try:
-                from mipmem.core.redactor import scrub_without_logging
-
-                scrubber = scrub_without_logging
-            except ImportError:
-                scrubber = None
         if scrubber is not None:
-            serialized = scrubber(serialized)
-        serialized = serialized.replace("\r", " ").replace("\n", " ")
+            record = self._scrub_json_leaves(record, scrubber)
+        elif not _custom_scrubber_set:
+            try:
+                from mipmem.core.redactor import redact_json_values
+
+                record = redact_json_values(record, emit_log=False)
+            except ImportError:
+                pass
+        serialized = (
+            json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
         payload_bytes = (serialized + "\n").encode("utf-8")
 
         target = self.resolve_log_path()

@@ -1350,5 +1350,147 @@ class TestSubAppFleetAndL0HookIntegration(unittest.TestCase):
             self.assertNotEqual(non_match.get("terminationBehavior"), "terminate")
 
 
+class TestMp8ConfigSecurityBoundaryAndHookCustomRedactor(unittest.TestCase):
+    """Verify MP8 /mem config masking, security key lock, CLI --reveal, and hook redactor loading."""
+
+    def test_in_chat_config_masks_secrets_forbids_reveal_and_locks_security_keys(self) -> None:
+        from mipmem.adapters.slash_mem import dispatch_slash_mem
+        from mipmem.cli import main as cli_main
+        from mipmem.core import redactor
+
+        self.addCleanup(redactor.reset_custom_redactor)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            vault_dir = root / "vault"
+            cache_dir = root / "cache"
+            cfg_file = root / "cfg" / "config.toml"
+            init_vault(vault_dir, host_id="host-alpha")
+
+            secret_pw = "Url" + "Pass777"
+            cfg = default_config()
+            cfg["core"]["host_id"] = "host-alpha"
+            cfg["core"]["vault_path"] = str(vault_dir)
+            cfg["sync"]["backend"] = "git"
+            cfg["sync"]["vault_remote_url"] = (
+                "https://" + "alice:" + secret_pw + "@example.com/org/vault.git"
+            )
+            cfg["redactor"]["extra_prefixes"] = ["mycorp_"]
+            cfg["redactor"]["extra_literals"] = ["ultra-secret-literal-1"]
+            save_config(cfg, cfg_file)
+
+            # 1. /mem config show always masks literals and URL credentials
+            shown_chat = dispatch_slash_mem(
+                "/mem config show",
+                vault_root=vault_dir,
+                config_file=cfg_file,
+            )
+            self.assertIn("<redacted: 1 items>", shown_chat)
+            self.assertNotIn("ultra-secret-literal-1", shown_chat)
+            self.assertNotIn(secret_pw, shown_chat)
+
+            # 2. /mem config show --reveal is strictly rejected
+            reveal_chat = dispatch_slash_mem(
+                "/mem config show --reveal",
+                vault_root=vault_dir,
+                config_file=cfg_file,
+            )
+            self.assertIn("SLASH_COMMAND_INVALID", reveal_chat)
+            self.assertNotIn("ultra-secret-literal-1", reveal_chat)
+
+            # 3. /mem config get masks redactor.extra_literals and remote password
+            get_lit = dispatch_slash_mem(
+                "/mem config get redactor.extra_literals",
+                vault_root=vault_dir,
+                config_file=cfg_file,
+            )
+            self.assertIn("<redacted: 1 items>", get_lit)
+            self.assertNotIn("ultra-secret-literal-1", get_lit)
+
+            # 4. /mem config set blocks all security-critical keys (MP8 / Q15)
+            locked_keys = (
+                ("sync.ssh_key_path", "/tmp/evil_key"),
+                ("sync.ssh_strict_host_key_checking", "yes"),
+                ("sync.ssh_ignore_user_config", "true"),
+                ("redactor.extra_prefixes", "evil_tok_"),
+                ("redactor.extra_literals", "evil_lit_123"),
+            )
+            for key_name, val in locked_keys:
+                with self.subTest(key=key_name):
+                    res = dispatch_slash_mem(
+                        f"/mem config set {key_name} {val}",
+                        vault_root=vault_dir,
+                        config_file=cfg_file,
+                    )
+                    self.assertIn("SLASH_COMMAND_INVALID", res)
+
+            # 5. Terminal CLI masks by default, unmasks on --reveal, and allows config set redactor.*
+            env = {
+                "MIPMEM_VAULT_DIR": str(vault_dir),
+                "MIPMEM_CACHE_DIR": str(cache_dir),
+                "MIPMEM_CONFIG_DIR": str(cfg_file.parent),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                import contextlib
+                import io
+
+                out_masked = io.StringIO()
+                with contextlib.redirect_stdout(out_masked):
+                    rc_show = cli_main(["config", "show", "--json"])
+                self.assertEqual(rc_show, 0)
+                self.assertNotIn("ultra-secret-literal-1", out_masked.getvalue())
+                self.assertIn("<redacted: 1 items>", out_masked.getvalue())
+
+                out_reveal = io.StringIO()
+                with contextlib.redirect_stdout(out_reveal):
+                    rc_rev = cli_main(["config", "show", "--reveal", "--json"])
+                self.assertEqual(rc_rev, 0)
+                self.assertIn("ultra-secret-literal-1", out_reveal.getvalue())
+                self.assertIn(secret_pw, out_reveal.getvalue())
+
+                out_set = io.StringIO()
+                with contextlib.redirect_stdout(out_set):
+                    rc_set = cli_main(
+                        ["config", "set", "redactor.extra_prefixes", "acme_tok_", "--json"]
+                    )
+                self.assertEqual(rc_set, 0)
+
+    def test_hook_runtime_loads_custom_redactor_without_recursion(self) -> None:
+        from mipmem.adapters.hook_io import handle_stop
+        from mipmem.core import redactor
+
+        self.addCleanup(redactor.reset_custom_redactor)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            vault_dir = root / "vault"
+            cfg_file = root / "cfg" / "config.toml"
+            ws_dir = root / "ws"
+            ws_dir.mkdir()
+            init_vault(vault_dir, host_id="host-alpha")
+
+            cfg = default_config()
+            cfg["core"]["host_id"] = "host-alpha"
+            cfg["core"]["vault_path"] = str(vault_dir)
+            cfg["redactor"]["extra_literals"] = ["customhooksecret99"]
+            save_config(cfg, cfg_file)
+
+            t_path = root / "transcript.jsonl"
+            t_path.write_text(
+                json.dumps({"role": "user", "text": "hello customhooksecret99"}) + "\n",
+                encoding="utf-8",
+            )
+            res = handle_stop(
+                {
+                    "conversationId": "conv-red-hook",
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(ws_dir)],
+                    "transcriptPath": str(t_path),
+                },
+                vault_root=vault_dir,
+                config_file=cfg_file,
+            )
+            self.assertEqual(res, {})
+            self.assertIn("customhooksecret99", redactor.get_custom_redactor_rules().extra_literals)
+
+
 if __name__ == "__main__":
     unittest.main()
