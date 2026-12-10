@@ -42,6 +42,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "vault_remote_url": _TBD_MARKER,
         "folder_path": "",
         "auto_sync_on_stop": True,
+        "ssh_key_path": "",
+        "ssh_strict_host_key_checking": "accept-new",
+        "ssh_ignore_user_config": False,
     },
     "budget": {
         "l0_max_tokens": 300,

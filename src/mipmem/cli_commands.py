@@ -61,6 +61,8 @@ def _coerce_config_value(
     key: str,
     raw_value: str,
     schema: dict[str, Any],
+    *,
+    paths: Any = None,
 ) -> Any:
     """Validate and safely coerce a CLI string value to match default_config() types."""
     from mipmem.core.diagnostics import CLI_INVALID_ARGUMENT, MipmemError
@@ -145,6 +147,25 @@ def _coerce_config_value(
         raise MipmemError(
             CLI_INVALID_ARGUMENT,
             f"Unsupported sync backend {raw_value!r}: expected 'none', 'git', or 'folder'.",
+        )
+    if full_key == "sync.ssh_strict_host_key_checking":
+        from mipmem.sync.git_backend import validate_ssh_strict_host_key_checking
+
+        return validate_ssh_strict_host_key_checking(raw_value)
+    if full_key == "sync.ssh_key_path":
+        cleaned_key = raw_value.strip()
+        if not cleaned_key:
+            return ""
+        from mipmem.sync.git_backend import validate_ssh_key_path
+
+        resolved_vault = getattr(paths, "vault_dir", None)
+        resolved_cache = getattr(paths, "cache_dir", None)
+        return str(
+            validate_ssh_key_path(
+                cleaned_key,
+                vault_dir=resolved_vault,
+                cache_dir=resolved_cache,
+            )
         )
     if full_key == "workspace_policies.default" and raw_value not in (
         "active",
@@ -265,12 +286,75 @@ def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
         return 0
 
     if action == "set":
-        coerced = _coerce_config_value(section, key, str(args.value), schema)
+        active_paths = _resolve_active_paths()
+        coerced = _coerce_config_value(
+            section,
+            key,
+            str(args.value),
+            schema,
+            paths=active_paths,
+        )
+        if raw_key == "sync.ssh_key_path" and coerced:
+            from mipmem.sync.git_backend import _is_http_remote_url
+
+            sync_existing = cfg.get("sync", {})
+            existing_remote = (
+                str(sync_existing.get("vault_remote_url", "") or "").strip()
+                if isinstance(sync_existing, dict)
+                else ""
+            )
+            if _is_http_remote_url(existing_remote):
+                raise MipmemError(
+                    CLI_INVALID_ARGUMENT,
+                    "Option sync.ssh_key_path cannot be used with http:// or https:// remotes.",
+                )
         target_section = cfg.setdefault(section, {})
         if not isinstance(target_section, dict):
             raise MipmemError(CLI_INVALID_ARGUMENT, f"Invalid config section: {section!r}.")
         target_section[key] = coerced
         saved_path = save_config(cfg, paths.config_file)
+        if raw_key in (
+            "sync.ssh_key_path",
+            "sync.ssh_strict_host_key_checking",
+            "sync.ssh_ignore_user_config",
+        ):
+            from mipmem.sync.git_backend import (
+                _build_git_ssh_command,
+                _sync_local_git_ssh_command,
+                validate_ssh_key_path,
+                validate_ssh_strict_host_key_checking,
+            )
+
+            sync_tbl = cfg.get("sync", {}) if isinstance(cfg, dict) else {}
+            cur_key = (
+                str(sync_tbl.get("ssh_key_path", "") or "").strip()
+                if isinstance(sync_tbl, dict)
+                else ""
+            )
+            if cur_key:
+                resolved_k = validate_ssh_key_path(
+                    cur_key,
+                    vault_dir=active_paths.vault_dir,
+                    cache_dir=active_paths.cache_dir,
+                )
+                strict_mode = validate_ssh_strict_host_key_checking(
+                    str(sync_tbl.get("ssh_strict_host_key_checking", "accept-new") or "accept-new")
+                    if isinstance(sync_tbl, dict)
+                    else "accept-new"
+                )
+                ignore_cfg = (
+                    bool(sync_tbl.get("ssh_ignore_user_config", False))
+                    if isinstance(sync_tbl, dict)
+                    else False
+                )
+                ssh_cmd = _build_git_ssh_command(
+                    resolved_k,
+                    strict_host_key_checking=strict_mode,
+                    ignore_user_config=ignore_cfg,
+                )
+                _sync_local_git_ssh_command(active_paths.vault_dir, ssh_cmd)
+            else:
+                _sync_local_git_ssh_command(active_paths.vault_dir, None)
         if json_mode:
             _emit_json(
                 {
@@ -719,14 +803,56 @@ def _handle_sync(args: argparse.Namespace, json_mode: bool) -> int:
     )
     logger = RotatingJsonLogger(log_path=paths.cache_dir / "mipmem.log")
 
-    backend = resolve_sync_backend(
-        cfg,
-        vault_dir=paths.vault_dir,
-        cache_dir=paths.cache_dir,
-        host_id=host_id,
-        locale=locale,
-        logger=logger,
-    )
+    try:
+        backend = resolve_sync_backend(
+            cfg,
+            vault_dir=paths.vault_dir,
+            cache_dir=paths.cache_dir,
+            host_id=host_id,
+            locale=locale,
+            logger=logger,
+        )
+    except MipmemError as exc:
+        if not detached:
+            raise
+        from mipmem.core.diagnostics import CP_SYN_01, _utc_timestamp_ms
+        from mipmem.sync.base import SyncResult, write_sync_status
+
+        _, backend_name, _ = is_sync_configured(cfg)
+        sync_tbl = cfg.get("sync", {}) if isinstance(cfg, dict) else {}
+        ssh_isolated = bool(
+            isinstance(sync_tbl, dict) and str(sync_tbl.get("ssh_key_path", "") or "").strip()
+        )
+        direction = "pull" if pull_only else ("push" if push_only else "sync")
+        failed_res = SyncResult(
+            backend=backend_name,
+            direction=direction,
+            ok=False,
+            files_changed=0,
+            conflict=False,
+            error_code=exc.code,
+            message=exc.message,
+            host_id=host_id,
+            last_sync_utc=_utc_timestamp_ms(),
+            duration_ms=0.0,
+        )
+        write_sync_status(paths.cache_dir, failed_res)
+        logger.log_event(
+            "ERROR",
+            "sync",
+            CP_SYN_01,
+            error_code=exc.code,
+            duration_ms=0.0,
+            details={
+                "backend": backend_name,
+                "direction": direction,
+                "ok": False,
+                "host_id": host_id,
+                "ssh_key_isolated": ssh_isolated,
+            },
+        )
+        return 1
+
     if pull_only:
         result = backend.pull()
     elif push_only:
@@ -804,6 +930,8 @@ def _handle_join(args: argparse.Namespace, json_mode: bool) -> int:
         locale=getattr(args, "locale", None),
         auto_sync_on_stop=not bool(getattr(args, "no_sync_on_stop", False)),
         skip_sync=bool(getattr(args, "skip_sync", False)),
+        ssh_key_path=getattr(args, "ssh_key", None),
+        ssh_strict_host_key_checking=getattr(args, "strict_host_key_checking", "accept-new"),
     )
     payload: dict[str, Any] = {"success": True, **result.to_dict()}
     if json_mode:
@@ -932,6 +1060,17 @@ def _register_phase4_subcommands(
     )
     p_join.add_argument("--vault", default=None, help="Override target local vault directory.")
     p_join.add_argument("--config", default=None, help="Override target config.toml path.")
+    p_join.add_argument(
+        "--ssh-key",
+        default=None,
+        help="Path to an isolated per-host SSH private deploy key (POSIX chmod 600).",
+    )
+    p_join.add_argument(
+        "--strict-host-key-checking",
+        choices=("accept-new", "yes"),
+        default="accept-new",
+        help="OpenSSH StrictHostKeyChecking mode for Git transport (default: accept-new).",
+    )
 
 
 # @para-doc [#csa-cli-memory-commands]

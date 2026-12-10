@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from mipmem.core import diagnostics
 from mipmem.core.diagnostics import (
     ADAPTER_READ_FAILED,
     ALL_ERROR_CODES,
@@ -42,6 +42,8 @@ from mipmem.core.diagnostics import (
     S3_ERROR_CODES,
     S4_ERROR_CODES,
     S5_ERROR_CODES,
+    S6_ERROR_CODES,
+    SECURITY_AUDIT_FAILED,
     SLASH_COMMAND_INVALID,
     SPEC_ERROR_CODES,
     SUBAPP_EXEC_FAILED,
@@ -49,6 +51,8 @@ from mipmem.core.diagnostics import (
     SUBAPP_UNTRUSTED_PERMS,
     SYNC_BACKEND_UNCONFIGURED,
     SYNC_CONFLICT_DETECTED,
+    SYNC_SSH_KEY_INVALID,
+    SYNC_SSH_KEY_PERMS_UNSAFE,
     SYNC_TRANSPORT_FAILED,
     UPDATE_VERIFICATION_FAILED,
     MipmemError,
@@ -69,8 +73,31 @@ class TestDiagnostics(unittest.TestCase):
             logger = RotatingJsonLogger()
             self.assertFalse(cache_dir.exists())
 
+            repo_src = str(Path(__file__).resolve().parents[1] / "src")
+            sub_env = {
+                **os.environ,
+                "PYTHONPATH": repo_src,
+                "MIPMEM_CACHE_DIR": str(cache_dir),
+            }
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; "
+                    "from mipmem.core.diagnostics import RotatingJsonLogger; "
+                    "p = RotatingJsonLogger().resolve_log_path(); "
+                    "print(p)",
+                ],
+                env=sub_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            self.assertEqual(Path(proc.stdout.strip()), cache_dir / "mipmem.log")
+            self.assertFalse(cache_dir.exists())
+
             with mock.patch.dict(os.environ, {"MIPMEM_CACHE_DIR": str(cache_dir)}, clear=False):
-                importlib.reload(diagnostics)
                 resolved = logger.resolve_log_path()
                 self.assertEqual(resolved, cache_dir / "mipmem.log")
                 self.assertFalse(cache_dir.exists())
@@ -180,7 +207,7 @@ class TestDiagnostics(unittest.TestCase):
                 INVALID_BRAINSTORM_STATUS,
             ),
         )
-        self.assertEqual(len(ALL_ERROR_CODES), 27)
+        self.assertEqual(len(ALL_ERROR_CODES), 30)
         self.assertEqual((CP_IDX_01, CP_FTS_01, CP_MIP_01), ("CP-IDX-01", "CP-FTS-01", "CP-MIP-01"))
         with tempfile.TemporaryDirectory() as tmp_dir:
             log_file = Path(tmp_dir) / "mipmem.log"
@@ -206,7 +233,7 @@ class TestDiagnostics(unittest.TestCase):
             ),
         )
         self.assertEqual(len(S3_ERROR_CODES), 7)
-        self.assertEqual(len(set(ALL_ERROR_CODES)), 27)
+        self.assertEqual(len(set(ALL_ERROR_CODES)), 30)
         self.assertEqual((CP_HK_01, CP_ADP_01, CP_MCP_01), ("CP-HK-01", "CP-ADP-01", "CP-MCP-01"))
         with tempfile.TemporaryDirectory() as tmp_dir:
             log_file = Path(tmp_dir) / "mipmem.log"
@@ -232,8 +259,8 @@ class TestDiagnostics(unittest.TestCase):
             ),
         )
         self.assertEqual(len(S4_ERROR_CODES), 7)
-        self.assertEqual(len(ALL_ERROR_CODES), 27)
-        self.assertEqual(len(set(ALL_ERROR_CODES)), 27)
+        self.assertEqual(len(ALL_ERROR_CODES), 30)
+        self.assertEqual(len(set(ALL_ERROR_CODES)), 30)
         self.assertEqual((CP_SUB_01, CP_SYN_01, CP_UPD_01), ("CP-SUB-01", "CP-SYN-01", "CP-UPD-01"))
         with tempfile.TemporaryDirectory() as tmp_dir:
             log_file = Path(tmp_dir) / "mipmem.log"
@@ -258,8 +285,8 @@ class TestDiagnostics(unittest.TestCase):
             ),
         )
         self.assertEqual(len(S5_ERROR_CODES), 2)
-        self.assertEqual(len(ALL_ERROR_CODES), 27)
-        self.assertEqual(len(set(ALL_ERROR_CODES)), 27)
+        self.assertEqual(len(ALL_ERROR_CODES), 30)
+        self.assertEqual(len(set(ALL_ERROR_CODES)), 30)
 
         host_err = MipmemError(
             JOIN_HOST_CONFLICT,
@@ -287,6 +314,64 @@ class TestDiagnostics(unittest.TestCase):
                 "error": {
                     "code": "JOIN_VAULT_OCCUPIED",
                     "message": "Target vault directory is occupied by another repo.",
+                },
+            },
+        )
+
+    def test_s6_error_codes_and_security_envelopes(self) -> None:
+        self.assertEqual(
+            S6_ERROR_CODES,
+            (
+                SYNC_SSH_KEY_INVALID,
+                SYNC_SSH_KEY_PERMS_UNSAFE,
+                SECURITY_AUDIT_FAILED,
+            ),
+        )
+        self.assertEqual(len(S6_ERROR_CODES), 3)
+        self.assertEqual(len(ALL_ERROR_CODES), 30)
+        self.assertEqual(len(set(ALL_ERROR_CODES)), 30)
+
+        key_invalid_err = MipmemError(
+            SYNC_SSH_KEY_INVALID,
+            "Invalid SSH key path: symlink not allowed.",
+        )
+        self.assertEqual(
+            key_invalid_err.to_dict(),
+            {
+                "success": False,
+                "error": {
+                    "code": "SYNC_SSH_KEY_INVALID",
+                    "message": "Invalid SSH key path: symlink not allowed.",
+                },
+            },
+        )
+
+        perms_err = MipmemError(
+            SYNC_SSH_KEY_PERMS_UNSAFE,
+            "SSH key permissions are unsafe (expected chmod 600 owned by current user).",
+        )
+        self.assertEqual(
+            perms_err.to_dict(),
+            {
+                "success": False,
+                "error": {
+                    "code": "SYNC_SSH_KEY_PERMS_UNSAFE",
+                    "message": "SSH key permissions are unsafe (expected chmod 600 owned by current user).",
+                },
+            },
+        )
+
+        audit_err = MipmemError(
+            SECURITY_AUDIT_FAILED,
+            "Security audit failed with 1 critical finding(s).",
+        )
+        self.assertEqual(
+            audit_err.to_dict(),
+            {
+                "success": False,
+                "error": {
+                    "code": "SECURITY_AUDIT_FAILED",
+                    "message": "Security audit failed with 1 critical finding(s).",
                 },
             },
         )
