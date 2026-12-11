@@ -555,11 +555,20 @@ def append_mutation_event(
         "target_id": clean_id,
         "payload": dict(payload),
     }
-    serialized = json.dumps(raw_event, ensure_ascii=False, separators=(",", ":"))
     active_logger = logger if logger is not None else RotatingJsonLogger()
-    scrubbed = redact_text(serialized, home_dir=home_dir, logger=active_logger)
-    safe_line = scrubbed.replace("\r", " ").replace("\n", " ")
-    sanitized_event: dict[str, Any] = json.loads(safe_line)
+    from mipmem.core.redactor import redact_json_values
+
+    sanitized_event: dict[str, Any] = redact_json_values(
+        raw_event,
+        home_dir=home_dir,
+        logger=active_logger,
+        emit_log=True,
+    )
+    safe_line = (
+        json.dumps(sanitized_event, ensure_ascii=False, separators=(",", ":"))
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
     line_bytes = (safe_line + "\n").encode("utf-8")
 
     with _APPEND_LOCK:

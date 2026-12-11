@@ -8,6 +8,9 @@ backend = "none" # "git" | "folder" | "none"
 vault_remote_url = "[TBD]" # e.g. git@github.com:example-user/my-mipmem-vault.git
 folder_path = "" # optional local/Syncthing directory when backend = "folder"
 auto_sync_on_stop = true
+ssh_key_path = "" # optional dedicated SSH private key for this host only (e.g. "~/.ssh/id_ed25519_mipmem")
+ssh_strict_host_key_checking = "accept-new" # "accept-new" | "yes"
+ssh_ignore_user_config = false # set true to pass -F /dev/null and ignore ~/.ssh/config
 
 [budget]
 l0_max_tokens = 300
@@ -21,3 +24,7 @@ topic_shift_novelty = 0.70
 default = "active"
 passive_paths = [] # e.g. ["/path/to/custom-workflow-workspace"]
 disabled_paths = [] # e.g. ["/path/to/confidential-repo"]
+
+[redactor]
+extra_prefixes = [] # up to 32 custom token prefixes (e.g. ["acme_sec_"])
+extra_literals = [] # up to 64 exact literal secrets, len >= 6 (masked in config show)

@@ -184,6 +184,9 @@ def _resolve_runtime_context(
     paths = resolve_paths(configured_vault_dir=vault_root)
     cfg_path = config_file if config_file is not None else paths.config_file
     cfg = load_config(cfg_path) if cfg_path.is_file() else default_config()
+    from mipmem.core.redactor import configure_custom_redactor_from_config
+
+    configure_custom_redactor_from_config(cfg)
 
     core_tbl = cfg.get("core", {}) if isinstance(cfg, dict) else {}
     if vault_root is not None:
@@ -550,12 +553,19 @@ def _cmd_bs(
 
 
 def _cmd_config(tokens: list[str], cfg_path: Path, cfg: dict[str, Any]) -> str:
-    """Handle `/mem config [show|get <section.key>|set <section.key> <value>]`."""
+    """Handle `/mem config [show|get <section.key>|set <section.key> <value>]` (MP8)."""
     from mipmem.cli_commands import _coerce_config_value
+    from mipmem.config import IN_CHAT_LOCKED_CONFIG_KEYS, mask_sensitive_config
 
     action = tokens[0].lower() if tokens else "show"
     if action == "show":
-        return "```json\n" + json.dumps(cfg, indent=2, ensure_ascii=False) + "\n```"
+        if len(tokens) > 1:
+            raise MipmemError(
+                SLASH_COMMAND_INVALID,
+                "In-chat `/mem config show` always masks sensitive values and rejects extra flags.",
+            )
+        masked_cfg = mask_sensitive_config(cfg)
+        return "```json\n" + json.dumps(masked_cfg, indent=2, ensure_ascii=False) + "\n```"
 
     if action == "get":
         if len(tokens) < 2 or "." not in tokens[1]:
@@ -565,8 +575,9 @@ def _cmd_config(tokens: list[str], cfg_path: Path, cfg: dict[str, Any]) -> str:
             )
         section, key = tokens[1].split(".", 1)
         schema = default_config()
+        masked_cfg = mask_sensitive_config(cfg)
         schema_sec = schema.get(section)
-        cfg_sec = cfg.get(section)
+        cfg_sec = masked_cfg.get(section)
         if (
             not isinstance(schema_sec, dict)
             or key not in schema_sec
@@ -583,6 +594,17 @@ def _cmd_config(tokens: list[str], cfg_path: Path, cfg: dict[str, Any]) -> str:
                 "Usage: `/mem config set <section>.<key> <value>`",
             )
         section, key = tokens[1].split(".", 1)
+        full_key = f"{section}.{key}"
+        if (
+            full_key in IN_CHAT_LOCKED_CONFIG_KEYS
+            or full_key.startswith("sync.ssh_")
+            or section == "redactor"
+        ):
+            raise MipmemError(
+                SLASH_COMMAND_INVALID,
+                "Security-critical config keys cannot be modified from in-chat /mem; "
+                "use terminal 'mipmem config set'.",
+            )
         raw_val = " ".join(tokens[2:])
         coerced = _coerce_config_value(section, key, raw_val, default_config())
         sec_tbl = cfg.setdefault(section, {})

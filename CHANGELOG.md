@@ -1,11 +1,31 @@
 # Changelog
 
-<!-- ⚠️ SOURCE-VERIFIED — Cross-referenced with src/mipmem/, plugin.json, hooks.json, mcp_config.json, scripts/, .github/workflows/ on 2026-11-28 -->
+<!-- ⚠️ SOURCE-VERIFIED — Cross-referenced with src/mipmem/, plugin.json, hooks.json, mcp_config.json, scripts/, .github/workflows/ on 2026-12-11 -->
 
 All notable changes to `mipmem` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.2.0] - 2026-12-11
+
+### Added
+
+- **Per-Host `--ssh-key` Isolation & Remote URL Allowlist (`sync/git_backend.py`, `sync/base.py`, `cli_commands.py`, `config.py`):**
+  - Added `[sync].ssh_key_path`, `ssh_strict_host_key_checking` (`"accept-new"` | `"yes"`), and `ssh_ignore_user_config` alongside `--ssh-key <path>` on `mipmem join` and `mipmem sync` (persisting per-host `sync.ssh_key_path` when supplied to `join`).
+  - Implemented `validate_git_remote_url()` strict remote scheme allowlist (`git@host:...`, `ssh://`, `https://`, `http://`, or local filesystem path/bare repo; rejecting `ext::`, control characters, whitespace, and leading `-` option injection), POSIX `0o077` key permission & location checks (`validate_ssh_key_path()`), `_build_git_ssh_command()` (`BatchMode=yes`, `IdentitiesOnly=yes`, optional `-F /dev/null`, strict single-quoted `.as_posix()` path), `_git_env()` stripping `GIT_SSH`/`GIT_SSH_COMMAND`/`SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE`, and `_ensure_repo()` SSOT sync/unset of repository-local `core.sshCommand`.
+  - Extended detached sync (`MP7`) with `sync_status.json` error persistence (`CP-SYN-01`) and offline fake-`ssh` shim E2E tests (`tests/test_ssh_key_sync.py`); added `S6_ERROR_CODES` (`SYNC_SSH_KEY_INVALID`, `SYNC_SSH_KEY_PERMS_UNSAFE`, `SECURITY_AUDIT_FAILED`) raising `ALL_ERROR_CODES` from `27` to `30`.
+- **6-Layer Read-Only Security Audit (`core/security_audit.py`, `cli_commands.py`):**
+  - Added `run_security_audit()` (`mipmem health --security [--json]`) auditing layers `S1–S6` (SSH private key permissions & vault-containment check, `config.toml` / `vault_dir` POSIX modes with `0755` vault-dir false-positive immunity, `apps.d` ownership/perms reusing `subapps.py`, remote URL & `core.sshCommand` parity, bounded plaintext secret scan skipping `.git/`/`.cache/`/symlinks/`> 2 MiB`, and `[redactor]` rule validity), scrubbing `$HOME` to `~` and returning `SECURITY_AUDIT_FAILED` iff `critical > 0` while keeping `cli.py` fast-path `< 25ms`.
+- **Zero-IO Custom `[redactor]`, Leaf-Only JSON Scrubbing & `/mem config` Security Boundary (`core/redactor.py`, `core/vault.py`, `core/diagnostics.py`, `adapters/slash_mem.py`, `adapters/hook_io.py`, `mcp/server.py`, `config.py`, `cli_commands.py`):**
+  - Added `configure_custom_redactor()` / `configure_custom_redactor_from_config()` (`<= 32` escaped linear $O(n)$ `extra_prefixes`, `<= 64` `extra_literals` of length `>= 6`, zero disk I/O, built-in patterns run first) configured once after `load_config()` across CLI, Hook, Slash, and MCP entrypoints (`MP8`).
+  - Added `redact_json_values()` to `core/vault.py` (`append_mutation_event()`) and `core/diagnostics.py` (`RotatingJsonLogger.log_event()`) to scrub only leaf string values prior to `json.dumps()` without corrupting JSON schema keys (`MP8`).
+
+### Security
+
+- **In-Chat Config Boundary & Secret Masking (`config.py`, `cli_commands.py`, `adapters/slash_mem.py`):**
+  - Added `mask_sensitive_config()` masking `redactor.extra_literals` and embedded URL credentials by default in both `mipmem config show` and `/mem config show|get`, with terminal-only `--reveal` opt-in.
+  - Blocked interactive chat `/mem config show --reveal` and `/mem config set` mutations on `IN_CHAT_LOCKED_CONFIG_KEYS` (`sync.ssh_key_path`, `sync.ssh_strict_host_key_checking`, `sync.ssh_ignore_user_config`, `redactor.*`) with `SLASH_COMMAND_INVALID` to mitigate prompt-injection downgrade and secret-reflection attacks (`MP8`).
 
 ## [1.1.3] - 2026-11-28
 

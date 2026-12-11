@@ -288,6 +288,9 @@ def _resolve_hook_runtime(
     paths = resolve_paths(configured_vault_dir=vault_root)
     cfg_path = config_file if config_file is not None else paths.config_file
     cfg = load_config(cfg_path) if cfg_path.is_file() else default_config()
+    from mipmem.core.redactor import configure_custom_redactor_from_config
+
+    configure_custom_redactor_from_config(cfg)
     core_tbl = cfg.get("core", {}) if isinstance(cfg, dict) else {}
 
     if vault_root is not None:

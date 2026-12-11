@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Mapping, Optional, Sequence, Union
 
 from mipmem.core.diagnostics import (
     CONFIG_INVALID_TOML,
@@ -42,6 +42,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "vault_remote_url": _TBD_MARKER,
         "folder_path": "",
         "auto_sync_on_stop": True,
+        "ssh_key_path": "",
+        "ssh_strict_host_key_checking": "accept-new",
+        "ssh_ignore_user_config": False,
     },
     "budget": {
         "l0_max_tokens": 300,
@@ -53,7 +56,41 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "passive_paths": [],
         "disabled_paths": [],
     },
+    "redactor": {
+        "extra_prefixes": [],
+        "extra_literals": [],
+    },
 }
+
+IN_CHAT_LOCKED_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "sync.ssh_key_path",
+        "sync.ssh_strict_host_key_checking",
+        "sync.ssh_ignore_user_config",
+        "redactor.extra_prefixes",
+        "redactor.extra_literals",
+    }
+)
+_URL_CREDENTIALS_RE = re.compile(r"(://[A-Za-z0-9_.-]+:)(?!\[REDACTED:)([^@\s/\"']+)(@)")
+
+
+def mask_sensitive_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of cfg with extra_literals and remote URL credentials masked."""
+    masked: dict[str, Any] = deepcopy(dict(cfg))
+    redactor_tbl = masked.get("redactor")
+    if isinstance(redactor_tbl, dict):
+        raw_lits = redactor_tbl.get("extra_literals")
+        if isinstance(raw_lits, list) and len(raw_lits) > 0:
+            redactor_tbl["extra_literals"] = [f"<redacted: {len(raw_lits)} items>"]
+    sync_tbl = masked.get("sync")
+    if isinstance(sync_tbl, dict):
+        raw_url = sync_tbl.get("vault_remote_url")
+        if isinstance(raw_url, str) and "://" in raw_url:
+            sync_tbl["vault_remote_url"] = _URL_CREDENTIALS_RE.sub(
+                r"\1[REDACTED:URI_PASSWORD]\3",
+                raw_url,
+            )
+    return masked
 
 
 @dataclass(frozen=True)

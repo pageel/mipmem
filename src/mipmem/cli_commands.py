@@ -52,6 +52,16 @@ def _resolve_active_paths(
                 if isinstance(raw_vault, str) and raw_vault.strip():
                     configured_vault = raw_vault.strip()
         resolved = resolve_paths(configured_vault_dir=configured_vault)
+        if not os.environ.get("MIPMEM_VAULT_DIR", "").strip() and cfg_path.is_file():
+            pass
+
+    if cfg_path.is_file():
+        from mipmem.core.redactor import configure_custom_redactor_from_config
+
+        try:
+            configure_custom_redactor_from_config(load_config(cfg_path))
+        except Exception:
+            pass
 
     return replace(resolved, config_file=cfg_path)
 
@@ -61,6 +71,8 @@ def _coerce_config_value(
     key: str,
     raw_value: str,
     schema: dict[str, Any],
+    *,
+    paths: Any = None,
 ) -> Any:
     """Validate and safely coerce a CLI string value to match default_config() types."""
     from mipmem.core.diagnostics import CLI_INVALID_ARGUMENT, MipmemError
@@ -115,8 +127,8 @@ def _coerce_config_value(
     if isinstance(sample, list):
         trimmed = raw_value.strip()
         if not trimmed or trimmed == "[]":
-            return []
-        if trimmed.startswith("["):
+            parsed_list: list[str] = []
+        elif trimmed.startswith("["):
             try:
                 decoded = json.loads(trimmed)
             except json.JSONDecodeError as exc:
@@ -129,8 +141,19 @@ def _coerce_config_value(
                     CLI_INVALID_ARGUMENT,
                     f"Expected list of strings for {full_key}.",
                 )
-            return list(decoded)
-        return [item.strip() for item in trimmed.split(",") if item.strip()]
+            parsed_list = list(decoded)
+        else:
+            parsed_list = [item.strip() for item in trimmed.split(",") if item.strip()]
+
+        if full_key == "redactor.extra_prefixes":
+            from mipmem.core.redactor import validate_custom_redactor_prefixes
+
+            return list(validate_custom_redactor_prefixes(parsed_list))
+        if full_key == "redactor.extra_literals":
+            from mipmem.core.redactor import validate_custom_redactor_literals
+
+            return list(validate_custom_redactor_literals(parsed_list))
+        return parsed_list
 
     if full_key == "core.host_id":
         from mipmem.core.vault import validate_host_id
@@ -145,6 +168,25 @@ def _coerce_config_value(
         raise MipmemError(
             CLI_INVALID_ARGUMENT,
             f"Unsupported sync backend {raw_value!r}: expected 'none', 'git', or 'folder'.",
+        )
+    if full_key == "sync.ssh_strict_host_key_checking":
+        from mipmem.sync.git_backend import validate_ssh_strict_host_key_checking
+
+        return validate_ssh_strict_host_key_checking(raw_value)
+    if full_key == "sync.ssh_key_path":
+        cleaned_key = raw_value.strip()
+        if not cleaned_key:
+            return ""
+        from mipmem.sync.git_backend import validate_ssh_key_path
+
+        resolved_vault = getattr(paths, "vault_dir", None)
+        resolved_cache = getattr(paths, "cache_dir", None)
+        return str(
+            validate_ssh_key_path(
+                cleaned_key,
+                vault_dir=resolved_vault,
+                cache_dir=resolved_cache,
+            )
         )
     if full_key == "workspace_policies.default" and raw_value not in (
         "active",
@@ -224,18 +266,30 @@ def _handle_init(args: argparse.Namespace, json_mode: bool) -> int:
 
 def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
     """Show, read, or safely update typed settings in config.toml."""
-    from mipmem.config import default_config, load_config, resolve_paths, save_config
+    from mipmem.config import (
+        default_config,
+        load_config,
+        mask_sensitive_config,
+        resolve_paths,
+        save_config,
+    )
     from mipmem.core.diagnostics import CLI_INVALID_ARGUMENT, MipmemError
+    from mipmem.core.redactor import configure_custom_redactor_from_config
 
     paths = resolve_paths()
     action = getattr(args, "config_action", None) or "show"
     cfg = load_config(paths.config_file)
+    configure_custom_redactor_from_config(cfg)
 
     if action == "show":
+        reveal = bool(getattr(args, "reveal", False))
+        shown_cfg = dict(cfg) if reveal else mask_sensitive_config(cfg)
         if json_mode:
-            _emit_json({"success": True, "config_file": str(paths.config_file), "config": cfg})
+            _emit_json(
+                {"success": True, "config_file": str(paths.config_file), "config": shown_cfg}
+            )
         else:
-            sys.stdout.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            sys.stdout.write(json.dumps(shown_cfg, indent=2, ensure_ascii=False) + "\n")
         return 0
 
     raw_key = str(getattr(args, "key", "")).strip()
@@ -265,12 +319,76 @@ def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
         return 0
 
     if action == "set":
-        coerced = _coerce_config_value(section, key, str(args.value), schema)
+        active_paths = _resolve_active_paths()
+        coerced = _coerce_config_value(
+            section,
+            key,
+            str(args.value),
+            schema,
+            paths=active_paths,
+        )
+        if raw_key == "sync.ssh_key_path" and coerced:
+            from mipmem.sync.git_backend import _is_http_remote_url
+
+            sync_existing = cfg.get("sync", {})
+            existing_remote = (
+                str(sync_existing.get("vault_remote_url", "") or "").strip()
+                if isinstance(sync_existing, dict)
+                else ""
+            )
+            if _is_http_remote_url(existing_remote):
+                raise MipmemError(
+                    CLI_INVALID_ARGUMENT,
+                    "Option sync.ssh_key_path cannot be used with http:// or https:// remotes.",
+                )
         target_section = cfg.setdefault(section, {})
         if not isinstance(target_section, dict):
             raise MipmemError(CLI_INVALID_ARGUMENT, f"Invalid config section: {section!r}.")
         target_section[key] = coerced
         saved_path = save_config(cfg, paths.config_file)
+        configure_custom_redactor_from_config(cfg)
+        if raw_key in (
+            "sync.ssh_key_path",
+            "sync.ssh_strict_host_key_checking",
+            "sync.ssh_ignore_user_config",
+        ):
+            from mipmem.sync.git_backend import (
+                _build_git_ssh_command,
+                _sync_local_git_ssh_command,
+                validate_ssh_key_path,
+                validate_ssh_strict_host_key_checking,
+            )
+
+            sync_tbl = cfg.get("sync", {}) if isinstance(cfg, dict) else {}
+            cur_key = (
+                str(sync_tbl.get("ssh_key_path", "") or "").strip()
+                if isinstance(sync_tbl, dict)
+                else ""
+            )
+            if cur_key:
+                resolved_k = validate_ssh_key_path(
+                    cur_key,
+                    vault_dir=active_paths.vault_dir,
+                    cache_dir=active_paths.cache_dir,
+                )
+                strict_mode = validate_ssh_strict_host_key_checking(
+                    str(sync_tbl.get("ssh_strict_host_key_checking", "accept-new") or "accept-new")
+                    if isinstance(sync_tbl, dict)
+                    else "accept-new"
+                )
+                ignore_cfg = (
+                    bool(sync_tbl.get("ssh_ignore_user_config", False))
+                    if isinstance(sync_tbl, dict)
+                    else False
+                )
+                ssh_cmd = _build_git_ssh_command(
+                    resolved_k,
+                    strict_host_key_checking=strict_mode,
+                    ignore_user_config=ignore_cfg,
+                )
+                _sync_local_git_ssh_command(active_paths.vault_dir, ssh_cmd)
+            else:
+                _sync_local_git_ssh_command(active_paths.vault_dir, None)
         if json_mode:
             _emit_json(
                 {
@@ -287,6 +405,55 @@ def _handle_config(args: argparse.Namespace, json_mode: bool) -> int:
     raise MipmemError(CLI_INVALID_ARGUMENT, f"Unsupported config action: {action!r}.")
 
 
+# @para-doc [#csa-cli-health-security]
+def _handle_health_security(
+    paths: Any,
+    *,
+    json_mode: bool,
+    boot_started: float,
+) -> int:
+    """Run read-only 6-layer security audit for `mipmem health --security [--json]`."""
+    from mipmem import __version__
+    from mipmem.core.diagnostics import SECURITY_AUDIT_FAILED
+    from mipmem.core.security_audit import run_security_audit
+
+    report = run_security_audit(paths=paths)
+    cold_start_ms = round((time.perf_counter() - boot_started) * 1000.0, 3)
+    report_dict = report.to_dict()
+
+    if json_mode:
+        payload: dict[str, Any] = {
+            "success": report.security_ok,
+            "version": __version__,
+            **report_dict,
+            "cold_start_ms": cold_start_ms,
+        }
+        if not report.security_ok:
+            payload["error"] = {
+                "code": SECURITY_AUDIT_FAILED,
+                "message": (
+                    f"Security audit failed with {report.summary['critical']} critical finding(s)."
+                ),
+            }
+        _emit_json(payload)
+    else:
+        status_label = "PASS" if report.security_ok else SECURITY_AUDIT_FAILED
+        sys.stdout.write(
+            f"mipmem security audit [{status_label}] "
+            f"(critical={report.summary['critical']}, "
+            f"warn={report.summary['warn']}, "
+            f"info={report.summary['info']}, "
+            f"scanned={report.scanned_files}, "
+            f"skipped={report.skipped_files}, "
+            f"{report.duration_ms:.2f}ms)\n"
+        )
+        for finding in report.findings:
+            sys.stdout.write(
+                f"  [{finding.severity}] {finding.id} ({finding.code}): {finding.message}\n"
+            )
+    return 0 if report.security_ok else 1
+
+
 def _handle_health_full(
     args: argparse.Namespace,
     json_mode: bool,
@@ -295,7 +462,12 @@ def _handle_health_full(
     """Handle health checks requiring config.toml lookup or --require-vault validation."""
     from mipmem import __version__
 
-    paths = _resolve_active_paths(getattr(args, "vault", None))
+    paths = _resolve_active_paths(
+        getattr(args, "vault", None),
+        config_override=getattr(args, "config", None),
+    )
+    if bool(getattr(args, "security", False)):
+        return _handle_health_security(paths, json_mode=json_mode, boot_started=boot_started)
     manifest_path = Path(paths.vault_dir) / "vault_manifest.json"
     vault_initialized = manifest_path.is_file() and not manifest_path.is_symlink()
 
@@ -719,14 +891,56 @@ def _handle_sync(args: argparse.Namespace, json_mode: bool) -> int:
     )
     logger = RotatingJsonLogger(log_path=paths.cache_dir / "mipmem.log")
 
-    backend = resolve_sync_backend(
-        cfg,
-        vault_dir=paths.vault_dir,
-        cache_dir=paths.cache_dir,
-        host_id=host_id,
-        locale=locale,
-        logger=logger,
-    )
+    try:
+        backend = resolve_sync_backend(
+            cfg,
+            vault_dir=paths.vault_dir,
+            cache_dir=paths.cache_dir,
+            host_id=host_id,
+            locale=locale,
+            logger=logger,
+        )
+    except MipmemError as exc:
+        if not detached:
+            raise
+        from mipmem.core.diagnostics import CP_SYN_01, _utc_timestamp_ms
+        from mipmem.sync.base import SyncResult, write_sync_status
+
+        _, backend_name, _ = is_sync_configured(cfg)
+        sync_tbl = cfg.get("sync", {}) if isinstance(cfg, dict) else {}
+        ssh_isolated = bool(
+            isinstance(sync_tbl, dict) and str(sync_tbl.get("ssh_key_path", "") or "").strip()
+        )
+        direction = "pull" if pull_only else ("push" if push_only else "sync")
+        failed_res = SyncResult(
+            backend=backend_name,
+            direction=direction,
+            ok=False,
+            files_changed=0,
+            conflict=False,
+            error_code=exc.code,
+            message=exc.message,
+            host_id=host_id,
+            last_sync_utc=_utc_timestamp_ms(),
+            duration_ms=0.0,
+        )
+        write_sync_status(paths.cache_dir, failed_res)
+        logger.log_event(
+            "ERROR",
+            "sync",
+            CP_SYN_01,
+            error_code=exc.code,
+            duration_ms=0.0,
+            details={
+                "backend": backend_name,
+                "direction": direction,
+                "ok": False,
+                "host_id": host_id,
+                "ssh_key_isolated": ssh_isolated,
+            },
+        )
+        return 1
+
     if pull_only:
         result = backend.pull()
     elif push_only:
@@ -804,6 +1018,8 @@ def _handle_join(args: argparse.Namespace, json_mode: bool) -> int:
         locale=getattr(args, "locale", None),
         auto_sync_on_stop=not bool(getattr(args, "no_sync_on_stop", False)),
         skip_sync=bool(getattr(args, "skip_sync", False)),
+        ssh_key_path=getattr(args, "ssh_key", None),
+        ssh_strict_host_key_checking=getattr(args, "strict_host_key_checking", "accept-new"),
     )
     payload: dict[str, Any] = {"success": True, **result.to_dict()}
     if json_mode:
@@ -932,6 +1148,17 @@ def _register_phase4_subcommands(
     )
     p_join.add_argument("--vault", default=None, help="Override target local vault directory.")
     p_join.add_argument("--config", default=None, help="Override target config.toml path.")
+    p_join.add_argument(
+        "--ssh-key",
+        default=None,
+        help="Path to an isolated per-host SSH private deploy key (POSIX chmod 600).",
+    )
+    p_join.add_argument(
+        "--strict-host-key-checking",
+        choices=("accept-new", "yes"),
+        default="accept-new",
+        help="OpenSSH StrictHostKeyChecking mode for Git transport (default: accept-new).",
+    )
 
 
 # @para-doc [#csa-cli-memory-commands]
@@ -1057,7 +1284,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_cfg = subparsers.add_parser("config", parents=[json_parent], help="Manage config.toml.")
     cfg_subs = p_cfg.add_subparsers(dest="config_action", parser_class=_CliArgumentParser)
-    cfg_subs.add_parser("show", parents=[json_parent], help="Show active configuration.")
+    p_cfg_show = cfg_subs.add_parser(
+        "show",
+        parents=[json_parent],
+        help="Show active configuration.",
+    )
+    p_cfg_show.add_argument(
+        "--reveal",
+        action="store_true",
+        help="Reveal masked extra_literals and remote URL credentials (terminal only).",
+    )
     p_cfg_get = cfg_subs.add_parser("get", parents=[json_parent], help="Get one setting.")
     p_cfg_get.add_argument("key", help="Dotted key (<section>.<key>).")
     p_cfg_set = cfg_subs.add_parser("set", parents=[json_parent], help="Set one setting.")
@@ -1066,6 +1302,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_health = subparsers.add_parser("health", parents=[json_parent], help="Check runtime health.")
     p_health.add_argument("--vault", default=None, help="Override vault directory path.")
+    p_health.add_argument("--config", default=None, help="Override config.toml file path.")
     p_health.add_argument(
         "--require-vault",
         action="store_true",
@@ -1075,6 +1312,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--deep",
         action="store_true",
         help="Probe SQLite FTS5 capability, tokenizer, index counts, and query latency.",
+    )
+    p_health.add_argument(
+        "--security",
+        action="store_true",
+        help="Run read-only 6-layer local configuration, SSH key, and vault security audit.",
     )
 
     p_mig = subparsers.add_parser(

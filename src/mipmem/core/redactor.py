@@ -6,10 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import time
-from typing import Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from mipmem.core.diagnostics import (
+    CLI_INVALID_ARGUMENT,
     CP_RED_01,
+    MipmemError,
     RotatingJsonLogger,
     register_default_scrubber,
 )
@@ -66,6 +68,144 @@ _TOKEN_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 )
 
 
+MAX_CUSTOM_PREFIXES = 32
+MAX_CUSTOM_LITERALS = 64
+MIN_CUSTOM_LITERAL_LEN = 6
+_CUSTOM_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$")
+
+
+@dataclass(frozen=True)
+class CustomRedactorRules:
+    """In-memory compiled custom prefix and literal redaction rules (zero disk I/O)."""
+
+    extra_prefixes: tuple[str, ...] = ()
+    extra_literals: tuple[str, ...] = ()
+    prefix_patterns: tuple[re.Pattern[str], ...] = ()
+    literal_pattern: Optional[re.Pattern[str]] = None
+
+
+_active_custom_rules: CustomRedactorRules = CustomRedactorRules()
+
+
+def validate_custom_redactor_prefixes(raw_prefixes: Sequence[Any]) -> tuple[str, ...]:
+    """Validate linear-time custom secret prefixes (<=32 items matching prefix bounds)."""
+    if isinstance(raw_prefixes, (str, bytes)) or not isinstance(raw_prefixes, Sequence):
+        raise MipmemError(
+            CLI_INVALID_ARGUMENT,
+            "redactor.extra_prefixes must be a list of strings.",
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_prefixes:
+        if not isinstance(item, str):
+            raise MipmemError(
+                CLI_INVALID_ARGUMENT,
+                "redactor.extra_prefixes entries must be strings.",
+            )
+        val = item.strip()
+        if not _CUSTOM_PREFIX_RE.match(val):
+            raise MipmemError(
+                CLI_INVALID_ARGUMENT,
+                f"Invalid redactor prefix {item!r}: expected ^[A-Za-z0-9][A-Za-z0-9._-]{{2,31}}$.",
+            )
+        if val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+    if len(cleaned) > MAX_CUSTOM_PREFIXES:
+        raise MipmemError(
+            CLI_INVALID_ARGUMENT,
+            f"redactor.extra_prefixes exceeds maximum {MAX_CUSTOM_PREFIXES} items.",
+        )
+    return tuple(cleaned)
+
+
+def validate_custom_redactor_literals(raw_literals: Sequence[Any]) -> tuple[str, ...]:
+    """Validate custom secret literals (<=64 items, length >=6, non-whitespace)."""
+    if isinstance(raw_literals, (str, bytes)) or not isinstance(raw_literals, Sequence):
+        raise MipmemError(
+            CLI_INVALID_ARGUMENT,
+            "redactor.extra_literals must be a list of strings.",
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_literals:
+        if not isinstance(item, str):
+            raise MipmemError(
+                CLI_INVALID_ARGUMENT,
+                "redactor.extra_literals entries must be strings.",
+            )
+        if not item.strip() or len(item) < MIN_CUSTOM_LITERAL_LEN:
+            raise MipmemError(
+                CLI_INVALID_ARGUMENT,
+                f"Invalid redactor literal (len={len(item)}): must be non-whitespace "
+                f"with length >= {MIN_CUSTOM_LITERAL_LEN}.",
+            )
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    if len(cleaned) > MAX_CUSTOM_LITERALS:
+        raise MipmemError(
+            CLI_INVALID_ARGUMENT,
+            f"redactor.extra_literals exceeds maximum {MAX_CUSTOM_LITERALS} items.",
+        )
+    return tuple(cleaned)
+
+
+# @para-doc [#csa-redactor-custom-rules]
+def configure_custom_redactor(
+    extra_prefixes: Sequence[str] = (),
+    extra_literals: Sequence[str] = (),
+) -> CustomRedactorRules:
+    """Validate and compile custom redactor rules into process memory (zero disk I/O)."""
+    global _active_custom_rules
+    clean_prefixes = validate_custom_redactor_prefixes(extra_prefixes)
+    clean_literals = validate_custom_redactor_literals(extra_literals)
+    prefix_patterns = tuple(
+        re.compile(r"(?<![A-Za-z0-9])" + re.escape(pfx) + r"[A-Za-z0-9._-]{8,}")
+        for pfx in clean_prefixes
+    )
+    literal_pattern: Optional[re.Pattern[str]] = None
+    if clean_literals:
+        ordered = sorted(clean_literals, key=len, reverse=True)
+        literal_pattern = re.compile("|".join(re.escape(lit) for lit in ordered))
+    _active_custom_rules = CustomRedactorRules(
+        extra_prefixes=clean_prefixes,
+        extra_literals=clean_literals,
+        prefix_patterns=prefix_patterns,
+        literal_pattern=literal_pattern,
+    )
+    return _active_custom_rules
+
+
+def configure_custom_redactor_from_config(cfg: Mapping[str, Any]) -> CustomRedactorRules:
+    """Configure in-memory custom redactor safely from a loaded config mapping."""
+    if not isinstance(cfg, Mapping):
+        return _active_custom_rules
+    red_tbl = cfg.get("redactor")
+    if not isinstance(red_tbl, Mapping):
+        return configure_custom_redactor()
+    raw_prefixes = red_tbl.get("extra_prefixes", ())
+    raw_literals = red_tbl.get("extra_literals", ())
+    try:
+        return configure_custom_redactor(
+            extra_prefixes=raw_prefixes if isinstance(raw_prefixes, Sequence) else (),
+            extra_literals=raw_literals if isinstance(raw_literals, Sequence) else (),
+        )
+    except MipmemError:
+        return configure_custom_redactor()
+
+
+def get_custom_redactor_rules() -> CustomRedactorRules:
+    """Return currently active compiled custom redactor rules."""
+    return _active_custom_rules
+
+
+def reset_custom_redactor() -> None:
+    """Reset in-memory custom redactor rules back to defaults."""
+    global _active_custom_rules
+    _active_custom_rules = CustomRedactorRules()
+
+
 @dataclass(frozen=True)
 class RedactionResult:
     """Result returned by redact_with_stats with match counts per secret family."""
@@ -120,6 +260,21 @@ def redact_with_stats(text: str, home_dir: Optional[Path] = None) -> RedactionRe
 
         working = pattern.sub(_replace_token, working)
 
+    custom_rules = _active_custom_rules
+    for pat in custom_rules.prefix_patterns:
+        def _replace_custom_prefix(_match: re.Match[str]) -> str:
+            counts["CUSTOM_PREFIX"] = counts.get("CUSTOM_PREFIX", 0) + 1
+            return "[REDACTED:CUSTOM_PREFIX]"
+
+        working = pat.sub(_replace_custom_prefix, working)
+
+    if custom_rules.literal_pattern is not None:
+        def _replace_custom_literal(_match: re.Match[str]) -> str:
+            counts["CUSTOM_LITERAL"] = counts.get("CUSTOM_LITERAL", 0) + 1
+            return "[REDACTED:CUSTOM_LITERAL]"
+
+        working = custom_rules.literal_pattern.sub(_replace_custom_literal, working)
+
     home_replacements = 0
     home_str = _safe_home_dir(home_dir)
     if home_str is not None and home_str in working:
@@ -137,6 +292,51 @@ def redact_with_stats(text: str, home_dir: Optional[Path] = None) -> RedactionRe
         redacted_counts=counts,
         home_replacements=home_replacements,
     )
+
+
+def redact_json_values(
+    obj: Any,
+    *,
+    home_dir: Optional[Path] = None,
+    logger: Optional[RotatingJsonLogger] = None,
+    emit_log: bool = True,
+) -> Any:
+    """Recursively redact only leaf string values before json.dumps() (MP8)."""
+    started = time.perf_counter()
+    agg_counts: dict[str, int] = {}
+    agg_homes = 0
+
+    def _walk(node: Any) -> Any:
+        nonlocal agg_homes
+        if isinstance(node, str):
+            res = redact_with_stats(node, home_dir=home_dir)
+            for k, v in res.redacted_counts.items():
+                agg_counts[k] = agg_counts.get(k, 0) + v
+            agg_homes += res.home_replacements
+            return res.text
+        if isinstance(node, Mapping):
+            return {k: _walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, tuple):
+            return [_walk(item) for item in node]
+        return node
+
+    redacted = _walk(obj)
+    if emit_log and sum(agg_counts.values()) > 0:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        active_logger = logger if logger is not None else RotatingJsonLogger()
+        active_logger.log_event(
+            "INFO",
+            "redactor",
+            CP_RED_01,
+            duration_ms=elapsed_ms,
+            details={
+                "redacted_counts": agg_counts,
+                "home_replacements": agg_homes,
+            },
+        )
+    return redacted
 
 
 def scrub_without_logging(text: str, home_dir: Optional[Path] = None) -> str:

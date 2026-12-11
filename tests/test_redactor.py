@@ -9,7 +9,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from mipmem.core.diagnostics import RotatingJsonLogger, register_default_scrubber
+from mipmem.config import default_config, load_config, save_config
+from mipmem.core.diagnostics import (
+    CLI_INVALID_ARGUMENT,
+    MipmemError,
+    RotatingJsonLogger,
+    register_default_scrubber,
+)
+from mipmem.core import redactor
 from mipmem.core.redactor import redact_text, redact_with_stats
 
 
@@ -203,6 +210,103 @@ class TestRedactor(unittest.TestCase):
             jwt_tok,
         ):
             self.assertNotIn(secret, redacted.text)
+
+    def test_custom_redactor_bounds_order_and_zero_recursion(self) -> None:
+        self.addCleanup(redactor.reset_custom_redactor)
+        self.addCleanup(register_default_scrubber, None)
+
+        rules = redactor.configure_custom_redactor(
+            extra_prefixes=("mycorp_tok_",),
+            extra_literals=("project-codename-alpha",),
+        )
+        self.assertEqual(rules.extra_prefixes, ("mycorp_tok_",))
+        self.assertEqual(rules.extra_literals, ("project-codename-alpha",))
+
+        custom_token = "mycorp_tok_" + "X1Y2Z3W4"
+        openai_key = "sk" + "-" + ("P" * 28)
+        sample = f"built={openai_key} custom={custom_token} lit=project-codename-alpha"
+        res = redact_with_stats(sample, home_dir=Path("/tmp/example_home"))
+        self.assertNotIn(openai_key, res.text)
+        self.assertNotIn(custom_token, res.text)
+        self.assertNotIn("project-codename-alpha", res.text)
+        self.assertIn("[REDACTED:OPENAI_KEY]", res.text)
+        self.assertIn("[REDACTED:CUSTOM_PREFIX]", res.text)
+        self.assertIn("[REDACTED:CUSTOM_LITERAL]", res.text)
+        self.assertEqual(res.redacted_counts.get("OPENAI_KEY"), 1)
+        self.assertEqual(res.redacted_counts.get("CUSTOM_PREFIX"), 1)
+        self.assertEqual(res.redacted_counts.get("CUSTOM_LITERAL"), 1)
+
+        # Validation bounds: >32 prefixes, invalid regex chars, >64 literals, short/blank literal.
+        with self.assertRaises(MipmemError) as ctx_pcount:
+            redactor.configure_custom_redactor(
+                extra_prefixes=[f"pfx_{i:02d}" for i in range(33)]
+            )
+        self.assertEqual(ctx_pcount.exception.code, CLI_INVALID_ARGUMENT)
+
+        with self.assertRaises(MipmemError) as ctx_pre:
+            redactor.configure_custom_redactor(extra_prefixes=["(evil.*)+"])
+        self.assertEqual(ctx_pre.exception.code, CLI_INVALID_ARGUMENT)
+
+        with self.assertRaises(MipmemError) as ctx_lcount:
+            redactor.configure_custom_redactor(
+                extra_literals=[f"literal-{i:03d}" for i in range(65)]
+            )
+        self.assertEqual(ctx_lcount.exception.code, CLI_INVALID_ARGUMENT)
+
+        for bad_lit in ("short", "      ", "\t\n  \r  "):
+            with self.assertRaises(MipmemError) as ctx_lit:
+                redactor.configure_custom_redactor(extra_literals=[bad_lit])
+            self.assertEqual(ctx_lit.exception.code, CLI_INVALID_ARGUMENT)
+
+        # Zero recursion when load_config emits CP-CFG-01 while custom literal is active
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            cfg_file = base / "config.toml"
+            cache_dir = base / "cache"
+            cfg = default_config()
+            save_config(cfg, cfg_file)
+            redactor.configure_custom_redactor(extra_literals=("local_only", "mycorp-secret-7"))
+            with (
+                mock.patch.dict(os.environ, {"MIPMEM_CACHE_DIR": str(cache_dir)}, clear=False),
+                mock.patch.object(
+                    redactor,
+                    "configure_custom_redactor",
+                    side_effect=AssertionError("redact must never reload config"),
+                ),
+            ):
+                loaded = load_config(cfg_file)
+                self.assertEqual(loaded["sync"]["backend"], "none")
+
+    def test_leaf_only_json_redaction_preserves_schema_keys_for_literals_and_logs(self) -> None:
+        self.addCleanup(redactor.reset_custom_redactor)
+        self.addCleanup(register_default_scrubber, None)
+        redactor.configure_custom_redactor(extra_literals=("event_id", "status", "payload"))
+
+        record = {
+            "event_id": "evt-status-payload-123",
+            "status": "ok",
+            "payload": {"status": "running event_id=9", "nested": ["payload", "keep-clean"]},
+        }
+        scrubbed = redactor.redact_json_values(record)
+        self.assertIn("event_id", scrubbed)
+        self.assertIn("status", scrubbed)
+        self.assertIn("payload", scrubbed)
+        self.assertEqual(scrubbed["payload"]["status"], "running [REDACTED:CUSTOM_LITERAL]=9")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            log_file = Path(tmp_dir) / "mipmem.log"
+            logger = RotatingJsonLogger(log_path=log_file)
+            logger.log_event(
+                "INFO",
+                "test",
+                "CP-RED-01",
+                details={"status": "status", "payload": "payload"},
+            )
+            raw_line = log_file.read_text(encoding="utf-8").strip()
+            parsed = json.loads(raw_line)
+            self.assertIn("event", parsed)
+            self.assertEqual(parsed["details"]["status"], "[REDACTED:CUSTOM_LITERAL]")
+            self.assertEqual(parsed["details"]["payload"], "[REDACTED:CUSTOM_LITERAL]")
 
 
 if __name__ == "__main__":

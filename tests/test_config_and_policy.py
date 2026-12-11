@@ -286,6 +286,49 @@ class TestTomlCodecParity(unittest.TestCase):
             legacy_loaded = load_config(legacy_file)
             self.assertNotIn("folder_path", legacy_loaded["sync"])
 
+    def test_redactor_section_defaults_toml_parity_and_config_masking(self) -> None:
+        defaults = config.default_config()
+        self.assertEqual(
+            defaults["redactor"],
+            {"extra_prefixes": [], "extra_literals": []},
+        )
+
+        # Verify _parse_minimal_toml matches tomllib with #, comma, brackets, quotes, backslashes
+        raw_redactor = (
+            "[core]\n"
+            'host_id = "host-alpha"\n\n'
+            "[redactor]\n"
+            'extra_prefixes = ["corp_tok_", "vault-key."]\n'
+            "extra_literals = [\n"
+            '  "sec#hash,comma",\n'
+            '  "arr[bracket]slash\\\\tail",\n'
+            '  "quoted\\"literal\\"val",\n'
+            "]\n"
+        )
+        parsed = _parse_minimal_toml(raw_redactor)
+        if _stdlib_tomllib is not None:
+            self.assertEqual(parsed, _stdlib_tomllib.loads(raw_redactor))
+        self.assertEqual(
+            parsed["redactor"]["extra_literals"],
+            ["sec#hash,comma", "arr[bracket]slash\\tail", 'quoted"literal"val'],
+        )
+
+        pw = "Secret" + "UrlPass88"
+        cfg_sensitive = config.default_config()
+        cfg_sensitive["sync"]["vault_remote_url"] = (
+            "https://" + "alice:" + pw + "@example.com/org/vault.git"
+        )
+        cfg_sensitive["redactor"]["extra_literals"] = ["literal-one-abc", "literal-two-xyz"]
+        masked = config.mask_sensitive_config(cfg_sensitive)
+        self.assertEqual(masked["redactor"]["extra_literals"], ["<redacted: 2 items>"])
+        self.assertNotIn(pw, masked["sync"]["vault_remote_url"])
+        self.assertIn("[REDACTED:URI_PASSWORD]", masked["sync"]["vault_remote_url"])
+        # Original mapping remains unmutated
+        self.assertEqual(
+            cfg_sensitive["redactor"]["extra_literals"],
+            ["literal-one-abc", "literal-two-xyz"],
+        )
+
 
 class TestWorkspacePolicy(unittest.TestCase):
     """Verify 3-mode Workspace Policy evaluation, symlink normalization, and multi-root priority."""

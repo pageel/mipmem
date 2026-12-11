@@ -19,8 +19,13 @@ On Antigravity CLI and IDE, commands prefixed with `/mem` or `/mipmem:mem` (plug
 - `/mem bs save <title> [--file <path>] [--tags a,b]` — Save redacted content or a regular UTF-8 file (`<= 2 MB`, non-symlink) as a brainstorm shard.
 - `/mem bs view <bs_id> [§k | #Lstart-Lend | --l1]` — Inspect L1 outline or L2 surgical slice.
 - `/mem bs status <bs_id> <open|decided|implementing|shipped|archived>` — Append a conflict-free status event.
-- `/mem config [show | get <section.key> | set <section.key> <value>]` — Inspect or update `config.toml`.
+- `/mem config [show | get <section.key> | set <section.key> <value>]` — Inspect or update `config.toml` (sensitive values such as `redactor.extra_literals` and embedded URL credentials are masked by default and `--reveal` is forbidden in chat; security-critical keys `sync.ssh_*` and `redactor.*` are read-only in chat and must be configured via the terminal CLI or manual `config.toml` edits).
 - `/mem handoff [@<host_id>]` — Show the latest `Primary Work Anchor` handoff for a host.
+
+## Terminal Security & Multi-Host CLI Highlights
+
+- `mipmem join <url> --ssh-key <path>` / `mipmem sync --ssh-key <path>` — Bind a per-host SSH deploy key (`core.sshCommand`) without altering global `~/.ssh/config`.
+- `mipmem health --security [--json]` — Run a read-only 6-layer security audit across SSH key permissions, config/vault modes, `apps.d` ownership, remote URL/SSH parity, bounded secret leaks, and `[redactor]` rules.
 
 ## Local MCP Tools (`mipmem mcp`)
 

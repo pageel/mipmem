@@ -204,12 +204,27 @@ def resolve_sync_backend(
     if backend == "git":
         from mipmem.sync.git_backend import GitSyncBackend
 
+        sync_tbl = cfg.get("sync", {}) if isinstance(cfg, Mapping) else {}
+        raw_ssh_key = sync_tbl.get("ssh_key_path", "") if isinstance(sync_tbl, Mapping) else ""
+        strict_mode = (
+            str(sync_tbl.get("ssh_strict_host_key_checking", "accept-new") or "accept-new")
+            if isinstance(sync_tbl, Mapping)
+            else "accept-new"
+        )
+        ignore_user_cfg = (
+            bool(sync_tbl.get("ssh_ignore_user_config", False))
+            if isinstance(sync_tbl, Mapping)
+            else False
+        )
         return GitSyncBackend(
             vault_dir=resolved_vault,
             cache_dir=resolved_cache,
             remote_url=target,
             host_id=active_host,
             locale=active_locale,
+            ssh_key_path=str(raw_ssh_key).strip() or None,
+            ssh_strict_host_key_checking=strict_mode,
+            ssh_ignore_user_config=ignore_user_cfg,
             logger=logger,
         )
     if backend == "folder":
