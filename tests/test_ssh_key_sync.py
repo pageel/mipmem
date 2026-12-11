@@ -219,16 +219,18 @@ class TestGitSshCommandAndEnv(unittest.TestCase):
                 git_backend._build_git_ssh_command(key_path, strict_host_key_checking="no")
             self.assertEqual(ctx_no.exception.code, CLI_INVALID_ARGUMENT)
 
+            win_sample_key = Path("/c/Users/example/key dir/id_test")
+            win_quote_key = Path("/c/Users/example/bad'quote/id_test")
             with mock.patch("mipmem.sync.git_backend.os.name", "nt"):
                 win_cmd = git_backend._build_git_ssh_command(
-                    Path("/c/Users/example/key dir/id_test"),
+                    win_sample_key,
                     strict_host_key_checking="yes",
                     ignore_user_config=True,
                 )
                 self.assertIn("'/c/Users/example/key dir/id_test'", win_cmd)
                 self.assertIn("-F none", win_cmd)
                 with self.assertRaises(MipmemError) as ctx_quote:
-                    git_backend._build_git_ssh_command(Path("/c/Users/example/bad'quote/id_test"))
+                    git_backend._build_git_ssh_command(win_quote_key)
                 self.assertEqual(ctx_quote.exception.code, SYNC_SSH_KEY_INVALID)
 
             polluted = {
