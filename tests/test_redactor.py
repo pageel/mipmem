@@ -10,7 +10,12 @@ import unittest
 from unittest import mock
 
 from mipmem.config import default_config, load_config, save_config
-from mipmem.core.diagnostics import CLI_INVALID_ARGUMENT, MipmemError, RotatingJsonLogger, register_default_scrubber
+from mipmem.core.diagnostics import (
+    CLI_INVALID_ARGUMENT,
+    MipmemError,
+    RotatingJsonLogger,
+    register_default_scrubber,
+)
 from mipmem.core import redactor
 from mipmem.core.redactor import redact_text, redact_with_stats
 
@@ -231,7 +236,7 @@ class TestRedactor(unittest.TestCase):
         self.assertEqual(res.redacted_counts.get("CUSTOM_PREFIX"), 1)
         self.assertEqual(res.redacted_counts.get("CUSTOM_LITERAL"), 1)
 
-        # Validation bounds: >32 prefixes, invalid prefix regex chars, >64 literals, short/blank literal
+        # Validation bounds: >32 prefixes, invalid regex chars, >64 literals, short/blank literal.
         with self.assertRaises(MipmemError) as ctx_pcount:
             redactor.configure_custom_redactor(
                 extra_prefixes=[f"pfx_{i:02d}" for i in range(33)]

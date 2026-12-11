@@ -156,7 +156,8 @@ def _audit_ssh_layer(
                     severity="INFO",
                     code="WINDOWS_SSH_ACL_ADVISORY",
                     message=(
-                        "Non-POSIX runtime skips chmod 600 checks; verify SSH key ACLs manually (icacls)."
+                        "Non-POSIX runtime skips chmod 600 checks; verify SSH key ACLs "
+                        "manually (icacls)."
                     ),
                     remediation="Run 'icacls <key_path> /inheritance:r' to restrict owner access.",
                     home_dir=home_dir,
@@ -177,7 +178,9 @@ def _audit_ssh_layer(
             layer="S1",
             severity="WARN",
             code="SSH_KEY_NOT_ISOLATED",
-            message="Git SSH remote relies on ambient SSH agent/default identity without --ssh-key.",
+            message=(
+                "Git SSH remote relies on ambient SSH agent/default identity without --ssh-key."
+            ),
             remediation="Configure 'mipmem config set sync.ssh_key_path <path_to_deploy_key>'.",
             home_dir=home_dir,
         )
@@ -223,7 +226,10 @@ def _audit_permissions_layer(
                 layer="S2",
                 severity="CRITICAL",
                 code="CONFIG_PERMS_UNSAFE",
-                message=f"Config file permissions are too open ({oct(st.st_mode & 0o777)}): {cfg_path}.",
+                message=(
+                    f"Config file permissions are too open "
+                    f"({oct(st.st_mode & 0o777)}): {cfg_path}."
+                ),
                 remediation=f"Run 'chmod 600 {cfg_path}'.",
                 home_dir=home_dir,
             )
@@ -335,7 +341,10 @@ def _audit_subapps_layer(
                         severity="CRITICAL",
                         code=exc.code,
                         message=exc.message,
-                        remediation="Ensure delegate executable is owned by current user and not 0o022-writable.",
+                        remediation=(
+                            "Ensure delegate executable is owned by current user "
+                            "and not 0o022-writable."
+                        ),
                         home_dir=home_dir,
                     )
 
@@ -377,14 +386,23 @@ def _check_remote_string(
 
     if "://" in clean_url:
         parsed = urlsplit(clean_url)
-        if parsed.password is not None or ("@" in parsed.netloc and ":" in parsed.netloc.split("@", 1)[0]):
+        has_userinfo_pass = (
+            "@" in parsed.netloc and ":" in parsed.netloc.split("@", 1)[0]
+        )
+        if parsed.password is not None or has_userinfo_pass:
             _add_finding(
                 findings,
                 layer="S4",
                 severity="CRITICAL",
                 code="GIT_REMOTE_EMBEDDED_CREDENTIALS",
-                message=f"{source_label}: embedded credentials detected in remote URL ({clean_url}).",
-                remediation="Remove username/password from remote URL and use an SSH deploy key or credential helper.",
+                message=(
+                    f"{source_label}: embedded credentials detected in remote URL "
+                    f"({clean_url})."
+                ),
+                remediation=(
+                    "Remove username/password from remote URL and use an SSH deploy key "
+                    "or credential helper."
+                ),
                 home_dir=home_dir,
             )
 
@@ -394,7 +412,10 @@ def _check_remote_string(
             layer="S4",
             severity="CRITICAL",
             code="SSH_KEY_HTTP_REMOTE_MISMATCH",
-            message=f"{source_label}: sync.ssh_key_path cannot be paired with HTTP(S) remote {clean_url}.",
+            message=(
+                f"{source_label}: sync.ssh_key_path cannot be paired with "
+                f"HTTP(S) remote {clean_url}."
+            ),
             remediation="Use an SSH remote URL (git@ / ssh://) or clear sync.ssh_key_path.",
             home_dir=home_dir,
         )
@@ -518,8 +539,14 @@ def _audit_vault_redaction_layer(
                     layer="S5",
                     severity="CRITICAL",
                     code="VAULT_SECRET_EXPOSURE",
-                    message=f"Unredacted secret pattern(s) ({families}) detected in vault file '{rel_label}'.",
-                    remediation=f"Remove or redact secrets from '{rel_label}' and rewrite git history if already pushed.",
+                    message=(
+                        f"Unredacted secret pattern(s) ({families}) detected in vault file "
+                        f"'{rel_label}'."
+                    ),
+                    remediation=(
+                        f"Remove or redact secrets from '{rel_label}' and rewrite git history "
+                        f"if already pushed."
+                    ),
                     home_dir=home_dir,
                 )
             if red_res.home_replacements > 0:
@@ -538,7 +565,10 @@ def _audit_vault_redaction_layer(
                     layer="S5",
                     severity="CRITICAL",
                     code="VAULT_SSH_KEY_PATH_EXPOSURE",
-                    message=f"Local ssh_key_path string leaked inside synced vault file '{rel_label}'.",
+                    message=(
+                        f"Local ssh_key_path string leaked inside synced vault file "
+                        f"'{rel_label}'."
+                    ),
                     remediation=f"Remove host-local ssh_key_path references from '{rel_label}'.",
                     home_dir=home_dir,
                 )
@@ -549,8 +579,13 @@ def _audit_vault_redaction_layer(
             layer="S5",
             severity="INFO",
             code="VAULT_SCAN_PATHS_SKIPPED",
-            message=f"Skipped {skipped_files} non-audit path(s) (.git, .cache, symlinks, or >2 MiB files).",
-            remediation="No action required; excluded paths are intentionally skipped by guard policy.",
+            message=(
+                f"Skipped {skipped_files} non-audit path(s) (.git, .cache, symlinks, "
+                f"or >2 MiB files)."
+            ),
+            remediation=(
+                "No action required; excluded paths are intentionally skipped by guard policy."
+            ),
             home_dir=home_dir,
         )
     return scanned_files, skipped_files

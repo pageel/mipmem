@@ -1351,7 +1351,7 @@ class TestSubAppFleetAndL0HookIntegration(unittest.TestCase):
 
 
 class TestMp8ConfigSecurityBoundaryAndHookCustomRedactor(unittest.TestCase):
-    """Verify MP8 /mem config masking, security key lock, CLI --reveal, and hook redactor loading."""
+    """Verify MP8 /mem config masking, key locks, CLI --reveal, and hook redactor loading."""
 
     def test_in_chat_config_masks_secrets_forbids_reveal_and_locks_security_keys(self) -> None:
         from mipmem.adapters.slash_mem import dispatch_slash_mem
@@ -1423,7 +1423,8 @@ class TestMp8ConfigSecurityBoundaryAndHookCustomRedactor(unittest.TestCase):
                     )
                     self.assertIn("SLASH_COMMAND_INVALID", res)
 
-            # 5. Terminal CLI masks by default, unmasks on --reveal, and allows config set redactor.*
+            # 5. Terminal CLI masks by default, unmasks on --reveal, and allows config set
+            #    on redactor.* without hitting /mem locks.
             env = {
                 "MIPMEM_VAULT_DIR": str(vault_dir),
                 "MIPMEM_CACHE_DIR": str(cache_dir),

@@ -23,7 +23,11 @@ def _audit_mod() -> Any:
     return importlib.import_module("mipmem.core.security_audit")
 
 
-def _setup_clean_env(root: Path, *, vault_mode: int = 0o755) -> tuple[MipmemPaths, Path, dict[str, Any]]:
+def _setup_clean_env(
+    root: Path,
+    *,
+    vault_mode: int = 0o755,
+) -> tuple[MipmemPaths, Path, dict[str, Any]]:
     """Create an isolated clean vault, cache, config, and synthetic home directory."""
     fake_home = root / "synthetic_home"
     fake_home.mkdir(parents=True, exist_ok=True)

@@ -499,10 +499,12 @@ class TestOfflineFakeSshShimE2E(unittest.TestCase):
                         "        'GIT_TERMINAL_PROMPT': os.environ.get('GIT_TERMINAL_PROMPT'),",
                         "    }) + '\\n')",
                         "cmd = sys.argv[-1]",
-                        "if not (cmd.startswith('git-upload-pack') or cmd.startswith('git-receive-pack')):",
+                        "ok_prefixes = ('git-upload-pack', 'git-receive-pack')",
+                        "if not cmd.startswith(ok_prefixes):",
                         "    sys.stderr.write(f'unexpected ssh command: {cmd!r}\\n')",
                         "    raise SystemExit(2)",
-                        "raise SystemExit(subprocess.run(['/bin/sh', '-c', cmd], check=False).returncode)",
+                        "rc = subprocess.run(['/bin/sh', '-c', cmd], check=False).returncode",
+                        "raise SystemExit(rc)",
                     ]
                 )
                 + "\n",

@@ -1284,7 +1284,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_cfg = subparsers.add_parser("config", parents=[json_parent], help="Manage config.toml.")
     cfg_subs = p_cfg.add_subparsers(dest="config_action", parser_class=_CliArgumentParser)
-    p_cfg_show = cfg_subs.add_parser("show", parents=[json_parent], help="Show active configuration.")
+    p_cfg_show = cfg_subs.add_parser(
+        "show",
+        parents=[json_parent],
+        help="Show active configuration.",
+    )
     p_cfg_show.add_argument(
         "--reveal",
         action="store_true",

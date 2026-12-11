@@ -356,7 +356,9 @@ class TestDiagnostics(unittest.TestCase):
                 "success": False,
                 "error": {
                     "code": "SYNC_SSH_KEY_PERMS_UNSAFE",
-                    "message": "SSH key permissions are unsafe (expected chmod 600 owned by current user).",
+                    "message": (
+                        "SSH key permissions are unsafe (expected chmod 600 owned by current user)."
+                    ),
                 },
             },
         )

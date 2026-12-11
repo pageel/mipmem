@@ -205,7 +205,7 @@ def _build_git_ssh_command(
 
 
 def _git_env(ssh_command: Optional[str] = None) -> dict[str, str]:
-    """Build non-interactive subprocess environment enforcing GIT_TERMINAL_PROMPT=0 and SSH isolation."""
+    """Build non-interactive env enforcing GIT_TERMINAL_PROMPT=0 and SSH isolation."""
     env = dict(os.environ)
     env.pop("SSH_ASKPASS", None)
     env["SSH_ASKPASS_REQUIRE"] = "never"

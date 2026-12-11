@@ -5,7 +5,7 @@
 
 [English](README.md) | [Tiếng Việt](README.vi.md)
 
-<!-- ⚠️ SOURCE-VERIFIED — Cross-referenced with src/mipmem/, plugin.json, hooks.json, mcp_config.json, scripts/, .github/workflows/ on 2026-11-28 -->
+<!-- ⚠️ SOURCE-VERIFIED — Cross-referenced with src/mipmem/, plugin.json, hooks.json, mcp_config.json, scripts/, .github/workflows/ on 2026-12-11 -->
 
 **Zero-dependency, zero-LLM-cost 4-layer mipmapped cognitive memory engine with a conflict-free sharded multi-host vault, multi-host Git/folder sync, RCE-safe private sub-apps, opt-in self-update, sub-5ms bilingual SQLite FTS5 recall, Native Antigravity Plugin, and Universal Local stdio MCP server.**
 
@@ -13,7 +13,7 @@ MipMem is built strictly on the **Python >= 3.9 standard library** (`dependencie
 
 ---
 
-## Key Architecture & Safety Guarantees (`v1.1.3`)
+## Key Architecture & Safety Guarantees (`v1.2.0`)
 
 - **Zero External Dependencies & Zero LLM Cost:** Runs anywhere Python `>= 3.9` is installed with zero runtime packages (`dependencies = []`) and zero embedding or LLM API calls.
 - **4-Layer Mipmap Engine (`L0 → L3`):**
@@ -23,11 +23,16 @@ MipMem is built strictly on the **Python >= 3.9 standard library** (`dependencie
 - **Per-Host Private Sub-Apps Contract (`core/subapps.py`):**
   - Keeps core OS-agnostic while allowing machine-specific health monitors (`hosts/<host_id>/telemetry/<app_id>.status.json` + safe `detail_file` path guard inside `host_dir`) to surface in `L0 Radar`, `/mem fleet`, `mipmem fleet --json`, and `mem_fleet_status`.
   - Allows machine-local `/mem <app>` delegates via `<config_dir>/apps.d/*.json` only (never read from the synced Vault), verifying POSIX UID ownership, non-group/world-writable permissions (`mode & 0o022 == 0`), `shell=False`, timeout caps (`5s` default, `15s` hard max), secret redaction, and collision protection against core `/mem` commands.
-- **Conflict-Free Multi-Host Vault & Git/Folder Sync (`mipmem.sync`):**
+- **Conflict-Free Multi-Host Vault & Hardened Git/Folder Sync (`mipmem.sync`):**
   - Strict single-writer layout (`hosts/<host_id>/`, `shared/brainstorms/by-host/<host_id>/`) with local gitignored `.cache/global_fts.db`.
-  - **`GitSyncBackend`:** Uses `GIT_TERMINAL_PROMPT=0` (OS SSH-Agent / Credential Helper, zero stored PATs), `fcntl.flock` on `<cache_dir>/sync.lock`, `core.filemode=false`, single-writer staging, `git pull --rebase --autostash`, automatic `git rebase --abort` + `sync_status.json` conflict alert on manual shared edits, and detached `Stop`-hook sync (`start_new_session=True`, `0ms` foreground UI block) with redacted `CP-SYN-01` errors logged to `<cache_dir>/mipmem.log`.
-  - **Self-Describing Private Vault & One-Line `mipmem join`:** Every initialized vault includes host-agnostic `AGENTS.md` and `README.md` guides (`write-if-missing`, explicit `mipmem init --refresh-guide`, Safety Guard requiring human confirmation), enabling 2-step onboarding on any new machine via `mipmem join <vault_remote_url>` with `JOIN_HOST_CONFLICT` (`--adopt-host`) and `JOIN_VAULT_OCCUPIED` guards.
+  - **`GitSyncBackend` & Per-Host `--ssh-key` Isolation:** Uses `validate_git_remote_url()` strict remote scheme allowlists (`git@host:...`, `ssh://`, `https://`, `http://`, or local filesystem repos; blocking `ext::`, control chars, and `-` option injection), POSIX `0o077` & vault-containment guards for `[sync].ssh_key_path`, repository-local `core.sshCommand` SSOT sync/unset (`BatchMode=yes`, `IdentitiesOnly=yes`, `ssh_strict_host_key_checking`, optional `-F /dev/null` via `ssh_ignore_user_config`), `GIT_TERMINAL_PROMPT=0` (with ambient `GIT_SSH`/`SSH_ASKPASS` cleared), `fcntl.flock` on `<cache_dir>/sync.lock`, `core.filemode=false`, single-writer staging, `git pull --rebase --autostash`, automatic `git rebase --abort` + `sync_status.json` conflict alert, and detached `Stop`-hook sync (`start_new_session=True`, `0ms` foreground UI block) with redacted `CP-SYN-01` errors persisted to `<cache_dir>/mipmem.log` & `sync_status.json`.
+  - **Self-Describing Private Vault & One-Line `mipmem join`:** Every initialized vault includes host-agnostic `AGENTS.md` and `README.md` guides (`write-if-missing`, explicit `mipmem init --refresh-guide`, Safety Guard requiring human confirmation), enabling 2-step onboarding on any new machine via `mipmem join <vault_remote_url> [--ssh-key <path>]` with `JOIN_HOST_CONFLICT` (`--adopt-host`) and `JOIN_VAULT_OCCUPIED` guards.
   - **`FolderSyncBackend`:** Bi-directional atomic single-writer sync across Syncthing, Tailscale Drive, or shared local directories (`[sync].folder_path`), ignoring `.cache/` and `.git/`, preventing nested-vault recursion, and skipping escaping symlinks.
+- **6-Layer Read-Only Security Audit (`core/security_audit.py`):**
+  - `mipmem health --security [--json]` verifies layers `S1–S6` across SSH deploy key permissions/location, `config.toml` & `vault_dir` permissions (`0755` vault-dir false-positive safe), `apps.d` ownership/permissions, remote URL & `core.sshCommand` parity, bounded plaintext secret scanning (skipping `.git/`, `.cache/`, symlinks, and files `> 2 MiB`), and `[redactor]` rule validity, scrubbing `$HOME` to `~` and returning `SECURITY_AUDIT_FAILED` when `critical > 0`.
+- **Zero-IO Custom `[redactor]`, Leaf-Only JSON Scrubbing & `/mem config` Security Boundary (`core/redactor.py`, `adapters/slash_mem.py`):**
+  - Supports `[redactor].extra_prefixes` (`<= 32`, ReDoS-safe `re.escape` linear patterns) and `extra_literals` (`<= 64`, length `>= 6`), configured once in memory after `load_config()` across CLI/Hook/Slash/MCP entrypoints (`0` disk I/O during redaction).
+  - Applies `redact_json_values()` recursively on leaf strings prior to `json.dumps()` in `vault.py` & `diagnostics.py` so JSON schema keys remain intact; masks `extra_literals` and embedded URL credentials by default in `mipmem config show` (terminal-only `--reveal` opt-in) and locks `sync.ssh_*` & `redactor.*` against in-chat `/mem config set` mutations (`SLASH_COMMAND_INVALID`).
 - **Opt-In Verified Self-Update (`core/updater.py`):**
   - Strictly opt-in (`mipmem self-update [--check | --dry-run | --version <tag>]`). Enforces HTTPS allowlists to official `pageel/mipmem` GitHub Releases, verifies `SHA256SUMS` (`hmac.compare_digest`), checks `ZipFile.testzip()`, runs pre-swap `health --json` in isolation, atomically swaps via `os.replace()`, and refuses modifying `uv`/`pipx`/`pip`/Plugin/git-dev installs (printing the channel-appropriate upgrade command instead).
 - **Dual CLI/IDE Transcript Adapters & Unified `user_markdown` Hooks (`mipmem.adapters`):**
@@ -115,22 +120,22 @@ Plugin-qualified commands using the `/mipmem:mem ...` alias (for example `/mipme
 | `/mem bs save <title> [--file <path>] [--tags a,b]` | Save redacted inline text or a UTF-8 file (`<= 2 MB`, non-symlink)              |
 | `/mem bs view <bs_id> [§k \| #Lstart-Lend \| --l1]` | View L1 outline card or surgical L2 section/line slice                          |
 | `/mem bs status <bs_id> <status>`                   | Append a conflict-free status event to the active host journal                  |
-| `/mem config [show \| get <k> \| set <k> <v>]`      | View or update typed settings in `config.toml`                                  |
+| `/mem config [show \| get <k> \| set <k> <v>]`      | View (masked by default; `--reveal` forbidden in chat) or update non-security settings in `config.toml` (`sync.ssh_*` and `redactor.*` locked in chat) |
 | `/mem handoff [@<host_id>]`                         | Display the latest `Primary Work Anchor` handoff for a host                     |
 | `/mem <app> [args...]`                              | Execute a trusted local `~/.config/mipmem/apps.d/<app>.json` delegate           |
 
 ---
 
-## CLI Reference (`v1.1.3`)
+## CLI Reference (`v1.2.0`)
 
 | Command                                                                                                                                                      | Purpose                                                                                                                                                |
 | :----------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mipmem init [--host <id>] [--vault <dir>] [--refresh-guide] [--json]`                                                                                       | Initialize `config.toml`, create host-isolated vault directories (`0700`/`0600`), and write/refresh `AGENTS.md` + `README.md`                          |
-| `mipmem join <vault_remote_url> [--host <id>] [--adopt-host] [--locale en\|vi] [--no-sync-on-stop] [--skip-sync] [--vault <dir>] [--config <path>] [--json]` | Clone private vault (`shell=False`, `core.filemode=false`), guard against `host_id`/dir collisions, configure `config.toml`, rebuild FTS5, and sync    |
-| `mipmem config [show \| get <k> \| set <k> <v>] [--json]`                                                                                                    | Display, read, or validate & persist typed settings in `config.toml`                                                                                   |
-| `mipmem health [--vault <dir>] [--require-vault] [--deep] [--json]`                                                                                          | Fast `< 25ms` check, or `--deep` FTS5, index, `sync_backend`, `last_sync_status`, and `subapp_delegates_count` probe                                   |
+| `mipmem join <vault_remote_url> [--ssh-key <path>] [--host <id>] [--adopt-host] [--locale en\|vi] [--no-sync-on-stop] [--skip-sync] [--vault <dir>] [--config <path>] [--json]` | Clone private vault (`shell=False`, `core.filemode=false`), validate remote scheme & optional per-host `--ssh-key`, guard against `host_id`/dir collisions, configure `config.toml`, rebuild FTS5, and sync |
+| `mipmem config [show [--reveal] \| get <k> \| set <k> <v>] [--json]`                                                                                         | Display (masked by default; terminal `--reveal` opt-in), read, or validate & persist typed settings in `config.toml`                                   |
+| `mipmem health [--vault <dir>] [--require-vault] [--deep] [--security] [--json]`                                                                             | Fast `< 25ms` check, `--deep` FTS5/sync/subapps probe, or read-only 6-layer `--security` audit (`SECURITY_AUDIT_FAILED` iff `critical > 0`)             |
 | `mipmem fleet [--host <id>] [--vault <dir>] [--json]`                                                                                                        | Output multi-host inventory, Sub-App telemetry, and cached sync status                                                                                 |
-| `mipmem sync [--pull-only \| --push-only \| --detached \| --if-configured] [--config <path>] [--host <id>] [--vault <dir>] [--json]`                         | Execute conflict-free Git or Folder vault synchronization (exits `0` no-op with `--if-configured` when unconfigured; accepts custom `--config <path>`) |
+| `mipmem sync [--pull-only \| --push-only \| --detached \| --if-configured] [--ssh-key <path>] [--config <path>] [--host <id>] [--vault <dir>] [--json]`     | Execute conflict-free Git or Folder vault synchronization with optional per-host `--ssh-key` override (exits `0` no-op with `--if-configured` when unconfigured) |
 | `mipmem self-update [--check \| --dry-run \| --version <tag>] [--json]`                                                                                      | Check for releases or atomically update a standalone zipapp (`SHA256SUMS` + `testzip()` + pre-swap `health`)                                           |
 | `mipmem migrate --from-v2 <dir> [--vault <dir>] [--host <id>] [--apply] [--force] [--json]`                                                                  | Preview (`--dry-run` default) or idempotently import a legacy v2 flat memory directory                                                                 |
 | `mipmem index [--rebuild] [--locale en\|vi] [--vault <dir>] [--json]`                                                                                        | Incrementally sync (or `--rebuild`) `.cache/global_fts.db` from the Sharded Vault                                                                      |
@@ -167,7 +172,11 @@ Starter configuration template: copy [config.example.toml](config.example.toml) 
 - `[workspace_policies]`: `active` | `passive` | `disabled` (`disabled > passive > default`)
 - `[sync]`:
   - `backend = "git"` + `vault_remote_url = "git@github.com:example-user/my-mipmem-vault.git"` + `auto_sync_on_stop = true` (uses OS SSH-Agent or Git Credential Helper; zero PATs stored)
+  - optional per-host SSH deploy key settings (terminal CLI / `config.toml` only): `ssh_key_path = "~/.ssh/id_ed25519_mipmem"`, `ssh_strict_host_key_checking = "accept-new"` (`"accept-new"` | `"yes"`), `ssh_ignore_user_config = false` (set `true` to pass `-F /dev/null`)
   - or `backend = "folder"` + `folder_path = "/path/to/shared-sync-folder"` (for Syncthing, Tailscale Drive, or local shared folders)
+- `[redactor]`:
+  - `extra_prefixes = []` (up to `32` custom token prefixes compiled linearly via `re.escape`)
+  - `extra_literals = []` (up to `64` exact literals `len >= 6`, masked by default in `config show`; terminal CLI / `config.toml` only)
 
 ### Onboarding a New Machine (2 Steps)
 
@@ -176,6 +185,8 @@ Existing private vaults carry a host-agnostic `AGENTS.md` guide at the repositor
 ```bash
 uv tool install mipmem
 mipmem join git@github.com:example-user/my-mipmem-vault.git --host my-laptop
+# Or bind a dedicated per-host deploy key without touching ~/.ssh/config:
+mipmem join git@github.com:example-user/my-mipmem-vault.git --host my-laptop --ssh-key ~/.ssh/id_ed25519_mipmem
 ```
 
 Use `--adopt-host` only when intentionally reclaiming an existing `hosts/<host_id>/` shard after an OS reinstall.
@@ -216,7 +227,7 @@ agy() {
 │   └── workflows/
 │       ├── ci.yml                   # Lint, pyright, clean-room, verify_release, Python 3.9–3.13 + macOS matrix & .pyz determinism
 │       └── release.yml              # Tag-triggered Dual-Channel Release: GitHub Releases (provenance + SHA256SUMS) & PyPI OIDC + PEP 740
-├── plugin.json                      # Native Antigravity Plugin manifest (v1.1.3)
+├── plugin.json                      # Native Antigravity Plugin manifest (v1.2.0)
 ├── hooks.json                       # Flat SessionStart / PreInvocation / Stop hook bindings
 ├── mcp_config.json                  # Local stdio MCP server binding (bin/mipmem.pyz mcp)
 ├── rules/
@@ -228,9 +239,9 @@ agy() {
 ├── pyproject.toml                   # Python >= 3.9, dependencies = [], Pageel Contributors metadata
 ├── README.md                        # English-first OSS documentation
 ├── README.vi.md                     # Vietnamese community guide
-├── CHANGELOG.md                     # Keep a Changelog history through v1.1.3
+├── CHANGELOG.md                     # Keep a Changelog history through v1.2.0
 ├── LICENSE                          # MIT License
-├── bin/mipmem.pyz                   # Deterministic single-file zipapp binary (v1.1.3)
+├── bin/mipmem.pyz                   # Deterministic single-file zipapp binary (v1.2.0)
 ├── scripts/
 │   ├── build_pyz.py                 # Deterministic zipapp bundler
 │   ├── check_cleanroom.py           # Tree, archive (.pyz/.zip/.whl/.tar.gz), and --git-history clean-room scanner
@@ -239,11 +250,12 @@ agy() {
 │   ├── __init__.py
 │   ├── __main__.py                  # `python3 -m mipmem` entrypoint
 │   ├── cli.py                       # Fast-path router (< 25ms health & hook no-op, zero heavy imports)
-│   ├── cli_commands.py              # Lazy CLI subcommands (init/config/health/fleet/sync/self-update/migrate/index/recall/bs/hook/mcp)
-│   ├── config.py                    # XDG resolver, zero-dep TOML codec & policy evaluator
+│   ├── cli_commands.py              # Lazy CLI subcommands (init/join/config/health/fleet/sync/self-update/migrate/index/recall/bs/hook/mcp)
+│   ├── config.py                    # XDG resolver, zero-dep TOML codec, secret masking & workspace policy
 │   ├── core/
-│   │   ├── diagnostics.py           # Rotating JSONL logger & S1–S4 error taxonomy (25 codes, CP-* checkpoints)
-│   │   ├── redactor.py              # Pre-write secret redactor & $HOME normalization
+│   │   ├── diagnostics.py           # Rotating JSONL logger & S1–S6 error taxonomy (30 codes, CP-* checkpoints)
+│   │   ├── redactor.py              # Zero-IO custom redactor, leaf-only JSON scrubber & $HOME normalization
+│   │   ├── security_audit.py        # Read-only 6-layer security audit engine (`mipmem health --security`)
 │   │   ├── vault.py                 # Sharded vault init, atomic I/O & mutation journal
 │   │   ├── migrate_v2.py            # Non-destructive, idempotent v2 importer
 │   │   ├── sessions.py              # Canonical Session Frontmatter v1 parser & vault writer
